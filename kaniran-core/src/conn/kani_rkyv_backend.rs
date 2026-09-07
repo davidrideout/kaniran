@@ -22,59 +22,15 @@
 use crate::conn::kani_backend::KaniBackend;
 use crate::conn::kani_snapshot::{
     ArchivedKaniKanaTextRow, ArchivedKaniKanjiTextRow, ArchivedKaniSnapshot,
+    ArchivedKaniSnapshotIndexes, ArchivedKaniTextIndex, KaniArchivedOrdinal,
     KANI_SNAPSHOT_FORMAT_VERSION,
 };
 use crate::dict::dao::{ConjProp, Conjugation, Entry, KanaText, KanjiText, SimpleText};
 use crate::kanji::dao::{Kanji, Meaning, Reading};
-use rkyv::hash::FxHasher64;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::hash::BuildHasherDefault;
 use std::path::Path;
 use std::time::Instant;
-
-/// Std HashMap keyed by `i32` with rkyv's cross-platform FxHasher.
-/// FxHash beats std's SipHash by ~2-3× on integer keys at the cost of
-/// DoS resistance (irrelevant for an in-process JMdict index).
-type FxIntMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher64>>;
-
-/// Direct-indexed lookup over Postgres-serial primary keys: `vec[id]`
-/// is the row ordinal, or [`Self::SENTINEL`] when there is no row.
-/// One cache miss, zero hashing — strictly faster than [`FxIntMap`]
-/// for the 5 ID-keyed maps whose keys are dense serials.
-#[derive(Default)]
-struct DenseIdIndex(Vec<u32>);
-
-impl DenseIdIndex {
-    const SENTINEL: u32 = u32::MAX;
-
-    /// Pre-size the slot vector to the table's largest id, so filling
-    /// it never reallocates.
-    fn for_max_id(max_id: i32) -> Self {
-        let slots = if max_id < 0 { 0 } else { max_id as usize + 1 };
-        Self(vec![Self::SENTINEL; slots])
-    }
-
-    fn insert(&mut self, id: i32, ordinal: u32) {
-        debug_assert!(id >= 0, "Postgres serial ids are non-negative");
-        let slot = id as usize;
-        if slot >= self.0.len() {
-            self.0.resize(slot + 1, Self::SENTINEL);
-        }
-        self.0[slot] = ordinal;
-    }
-
-    #[inline]
-    fn get(&self, id: i32) -> Option<u32> {
-        if id < 0 {
-            return None;
-        }
-        self.0
-            .get(id as usize)
-            .copied()
-            .filter(|ordinal| *ordinal != Self::SENTINEL)
-    }
-}
 
 /// Memory-mapped snapshot store. Cheap to clone — a `Copy` of one
 /// `&'static` pointer into the leaked, process-lifetime archive (see
@@ -83,303 +39,58 @@ impl DenseIdIndex {
 /// of copying every string field out on each lookup.
 #[derive(Clone, Copy)]
 pub struct KaniRkyvBackend {
-    inner: &'static KaniRkyvInner,
-}
-
-struct KaniRkyvInner {
     mmap: &'static memmap2::Mmap,
-    indexes: KaniRkyvIndexes,
 }
 
-/// One key's run inside its index's `ordinals` arena.
-#[derive(Clone, Copy)]
-struct KaniOrdinalSpan {
-    start: u32,
-    len: u32,
+/// Row ordinals as the archive stores them, in native form for
+/// indexing the table vectors.
+#[inline]
+fn native(ordinals: &[KaniArchivedOrdinal]) -> impl Iterator<Item = u32> + '_ {
+    ordinals.iter().map(|ordinal| ordinal.to_native())
 }
 
-/// Integer-keyed index from key to an ascending (physical-order) run
-/// of row ordinals. The runs sit end to end in one `ordinals` arena
-/// and each key stores only its `(start, len)`, so an index costs one
-/// allocation rather than one per key.
-#[derive(Default)]
-struct KaniIntOrdinalIndex {
-    spans: FxIntMap<i32, KaniOrdinalSpan>,
-    ordinals: Vec<u32>,
-}
-
-impl KaniIntOrdinalIndex {
-    #[inline]
-    fn get(&self, key: &i32) -> Option<&[u32]> {
-        let span = self.spans.get(key)?;
-        Some(&self.ordinals[span.start as usize..(span.start + span.len) as usize])
+/// Merge per-key ordinal runs into one ascending (physical-order)
+/// list. Sort + dedup also absorbs duplicate input keys, matching
+/// `= ANY(array)` predicate semantics (a row matches once).
+fn merged_i32(
+    index: &crate::conn::kani_snapshot::ArchivedKaniIntSpanIndex,
+    keys: &[i32],
+) -> Vec<u32> {
+    let mut ordinals: Vec<u32> = Vec::new();
+    for key in keys {
+        if let Some(run) = index.get(*key) {
+            ordinals.extend(native(run));
+        }
     }
-
-    #[inline]
-    fn contains_key(&self, key: &i32) -> bool {
-        self.spans.contains_key(key)
-    }
+    ordinals.sort_unstable();
+    ordinals.dedup();
+    ordinals
 }
 
-/// Text-keyed counterpart of [`KaniIntOrdinalIndex`]. Keys borrow from
-/// the leaked archive instead of copying its text onto the heap.
-#[derive(Default)]
-struct KaniTextOrdinalIndex {
-    spans: HashMap<&'static str, KaniOrdinalSpan>,
-    ordinals: Vec<u32>,
-}
-
-impl KaniTextOrdinalIndex {
-    #[inline]
-    fn get(&self, key: &str) -> Option<&[u32]> {
-        let span = self.spans.get(key)?;
-        Some(&self.ordinals[span.start as usize..(span.start + span.len) as usize])
-    }
-}
-
-/// Index maps from key to row ordinal(s) in the archived table
-/// vectors. Every ordinal run is ascending = physical row order.
-///
-/// Integer-keyed maps use [`FxIntMap`] (FxHash) instead of std SipHash.
-/// The maps keyed by Postgres-serial primary keys (`*_by_id`) use
-/// [`DenseIdIndex`] — direct `vec[id]` indexing with no hash at all.
-/// `_by_text` maps stay on std HashMap; string keys are not on the hot
-/// integer-lookup path.
-#[derive(Default)]
-struct KaniRkyvIndexes {
-    entry_by_seq: FxIntMap<i32, u32>,
-    kanji_text_by_id: DenseIdIndex,
-    kanji_text_by_seq: KaniIntOrdinalIndex,
-    kanji_text_by_text: KaniTextOrdinalIndex,
-    kana_text_by_id: DenseIdIndex,
-    kana_text_by_seq: KaniIntOrdinalIndex,
-    kana_text_by_text: KaniTextOrdinalIndex,
-    conj_by_id: DenseIdIndex,
-    conj_by_seq: KaniIntOrdinalIndex,
-    conj_by_from: KaniIntOrdinalIndex,
-    conj_prop_by_conj_id: KaniIntOrdinalIndex,
-    csr_by_conj_id: KaniIntOrdinalIndex,
-    sense_by_id: DenseIdIndex,
-    sense_by_seq: KaniIntOrdinalIndex,
-    gloss_by_sense_id: KaniIntOrdinalIndex,
-    sense_prop_by_seq: KaniIntOrdinalIndex,
-    sense_prop_by_sense_id: KaniIntOrdinalIndex,
-    restricted_by_seq: KaniIntOrdinalIndex,
-    kanji_by_text: KaniTextOrdinalIndex,
-    reading_by_kanji_id: KaniIntOrdinalIndex,
-    okurigana_by_reading_id: KaniIntOrdinalIndex,
-    meaning_by_kanji_id: KaniIntOrdinalIndex,
-}
-
-/// Build one integer-keyed index in two passes over `rows`: count each
-/// key's rows, lay the runs out end to end, then fill them in ordinal
-/// order so every run comes out ascending. `reserve` is an upper bound
-/// on the distinct key count (0 = don't reserve, for key spaces small
-/// enough that growth churn is irrelevant).
-fn build_int_index<R, I, F>(rows: I, key_of: F, reserve: usize) -> KaniIntOrdinalIndex
+fn merged_str<'index, S, F>(
+    index: &'index ArchivedKaniTextIndex,
+    keys: &[S],
+    text_of: F,
+) -> Vec<u32>
 where
-    I: Iterator<Item = R> + Clone,
-    F: Fn(&R) -> i32,
+    S: AsRef<str>,
+    F: Fn(u32) -> &'index str + Copy,
 {
-    let mut spans: FxIntMap<i32, KaniOrdinalSpan> =
-        FxIntMap::with_capacity_and_hasher(reserve, BuildHasherDefault::default());
-    for row in rows.clone() {
-        spans
-            .entry(key_of(&row))
-            .or_insert(KaniOrdinalSpan { start: 0, len: 0 })
-            .len += 1;
+    let mut ordinals: Vec<u32> = Vec::new();
+    for key in keys {
+        if let Some(run) = index.get(key.as_ref(), text_of) {
+            ordinals.extend(native(run));
+        }
     }
-    let mut running: u32 = 0;
-    for span in spans.values_mut() {
-        span.start = running;
-        running += span.len;
-        span.len = 0;
-    }
-    let mut ordinals = vec![0u32; running as usize];
-    for (ordinal, row) in rows.enumerate() {
-        let span = spans
-            .get_mut(&key_of(&row))
-            .expect("every key was counted in the first pass");
-        ordinals[(span.start + span.len) as usize] = ordinal as u32;
-        span.len += 1;
-    }
-    KaniIntOrdinalIndex { spans, ordinals }
-}
-
-/// [`build_int_index`] for text keys. The keys borrow from the leaked
-/// archive, so none of the row text is copied onto the heap.
-fn build_text_index<R, I, F>(rows: I, text_of: F, reserve: usize) -> KaniTextOrdinalIndex
-where
-    I: Iterator<Item = R> + Clone,
-    F: Fn(&R) -> &'static str,
-{
-    let mut spans: HashMap<&'static str, KaniOrdinalSpan> = HashMap::with_capacity(reserve);
-    for row in rows.clone() {
-        spans
-            .entry(text_of(&row))
-            .or_insert(KaniOrdinalSpan { start: 0, len: 0 })
-            .len += 1;
-    }
-    let mut running: u32 = 0;
-    for span in spans.values_mut() {
-        span.start = running;
-        running += span.len;
-        span.len = 0;
-    }
-    let mut ordinals = vec![0u32; running as usize];
-    for (ordinal, row) in rows.enumerate() {
-        let span = spans
-            .get_mut(text_of(&row))
-            .expect("every key was counted in the first pass");
-        ordinals[(span.start + span.len) as usize] = ordinal as u32;
-        span.len += 1;
-    }
-    KaniTextOrdinalIndex { spans, ordinals }
-}
-
-/// Largest id in a table, for [`DenseIdIndex::for_max_id`].
-fn max_id<R, I, F>(rows: I, id_of: F) -> i32
-where
-    I: Iterator<Item = R>,
-    F: Fn(&R) -> i32,
-{
-    rows.map(|row| id_of(&row)).max().unwrap_or(-1)
-}
-
-fn build_indexes(tables: &'static ArchivedKaniSnapshot) -> KaniRkyvIndexes {
-    // Distinct-key upper bounds for the reserves below: every
-    // `*_by_seq` key is an entry seq, every `*_by_conj_id` key a
-    // conjugation id, every `*_by_sense_id` key a sense id, and a text
-    // index has at most one key per row. The bounds land within a few
-    // percent of the real counts, so reserving costs nothing and skips
-    // the rehash churn of growing from empty.
-    let entry_count = tables.entries.len();
-    let conj_count = tables.conjugations.len();
-    let sense_count = tables.senses.len();
-
-    let mut entry_by_seq: FxIntMap<i32, u32> =
-        FxIntMap::with_capacity_and_hasher(entry_count, BuildHasherDefault::default());
-    for (ordinal, row) in tables.entries.iter().enumerate() {
-        entry_by_seq.insert(row.seq.to_native(), ordinal as u32);
-    }
-
-    let mut kanji_text_by_id =
-        DenseIdIndex::for_max_id(max_id(tables.kanji_texts.iter(), |row| row.id.to_native()));
-    for (ordinal, row) in tables.kanji_texts.iter().enumerate() {
-        kanji_text_by_id.insert(row.id.to_native(), ordinal as u32);
-    }
-    let mut kana_text_by_id =
-        DenseIdIndex::for_max_id(max_id(tables.kana_texts.iter(), |row| row.id.to_native()));
-    for (ordinal, row) in tables.kana_texts.iter().enumerate() {
-        kana_text_by_id.insert(row.id.to_native(), ordinal as u32);
-    }
-    let mut conj_by_id =
-        DenseIdIndex::for_max_id(max_id(tables.conjugations.iter(), |row| row.id.to_native()));
-    for (ordinal, row) in tables.conjugations.iter().enumerate() {
-        conj_by_id.insert(row.id.to_native(), ordinal as u32);
-    }
-    let mut sense_by_id =
-        DenseIdIndex::for_max_id(max_id(tables.senses.iter(), |row| row.id.to_native()));
-    for (ordinal, row) in tables.senses.iter().enumerate() {
-        sense_by_id.insert(row.id.to_native(), ordinal as u32);
-    }
-
-    KaniRkyvIndexes {
-        entry_by_seq,
-        kanji_text_by_id,
-        kanji_text_by_seq: build_int_index(
-            tables.kanji_texts.iter(),
-            |row| row.seq.to_native(),
-            entry_count,
-        ),
-        kanji_text_by_text: build_text_index(
-            tables.kanji_texts.iter(),
-            |row| row.text.as_str(),
-            tables.kanji_texts.len(),
-        ),
-        kana_text_by_id,
-        kana_text_by_seq: build_int_index(
-            tables.kana_texts.iter(),
-            |row| row.seq.to_native(),
-            entry_count,
-        ),
-        kana_text_by_text: build_text_index(
-            tables.kana_texts.iter(),
-            |row| row.text.as_str(),
-            tables.kana_texts.len(),
-        ),
-        conj_by_id,
-        conj_by_seq: build_int_index(
-            tables.conjugations.iter(),
-            |row| row.seq.to_native(),
-            entry_count,
-        ),
-        // seq_from is a root seq: tens of thousands of keys over
-        // millions of rows, so no reserve.
-        conj_by_from: build_int_index(
-            tables.conjugations.iter(),
-            |row| row.seq_from.to_native(),
-            0,
-        ),
-        conj_prop_by_conj_id: build_int_index(
-            tables.conj_props.iter(),
-            |row| row.conj_id.to_native(),
-            conj_count,
-        ),
-        csr_by_conj_id: build_int_index(
-            tables.conj_source_readings.iter(),
-            |row| row.conj_id.to_native(),
-            conj_count,
-        ),
-        sense_by_id,
-        sense_by_seq: build_int_index(
-            tables.senses.iter(),
-            |row| row.seq.to_native(),
-            sense_count,
-        ),
-        gloss_by_sense_id: build_int_index(
-            tables.glosses.iter(),
-            |row| row.sense_id.to_native(),
-            sense_count,
-        ),
-        sense_prop_by_seq: build_int_index(
-            tables.sense_props.iter(),
-            |row| row.seq.to_native(),
-            sense_count,
-        ),
-        sense_prop_by_sense_id: build_int_index(
-            tables.sense_props.iter(),
-            |row| row.sense_id.to_native(),
-            sense_count,
-        ),
-        restricted_by_seq: build_int_index(
-            tables.restricted_readings.iter(),
-            |row| row.seq.to_native(),
-            0,
-        ),
-        kanji_by_text: build_text_index(tables.kanji.iter(), |row| row.text.as_str(), 0),
-        reading_by_kanji_id: build_int_index(
-            tables.readings.iter(),
-            |row| row.kanji_id.to_native(),
-            0,
-        ),
-        okurigana_by_reading_id: build_int_index(
-            tables.okurigana.iter(),
-            |row| row.reading_id.to_native(),
-            0,
-        ),
-        meaning_by_kanji_id: build_int_index(
-            tables.meanings.iter(),
-            |row| row.kanji_id.to_native(),
-            0,
-        ),
-    }
+    ordinals.sort_unstable();
+    ordinals.dedup();
+    ordinals
 }
 
 impl KaniRkyvBackend {
     /// mmap `path`, validate the archive once (bytecheck over the
-    /// whole buffer), refuse a format-version mismatch, and build the
-    /// index maps. Errors are strings — the caller wraps them.
+    /// whole buffer) and refuse a format-version mismatch. Errors are
+    /// strings — the caller wraps them.
     pub fn from_file(path: &Path) -> Result<Self, String> {
         let load_started = Instant::now();
         let file = std::fs::File::open(path)
@@ -405,26 +116,19 @@ impl KaniRkyvBackend {
             }
         }
         let validated_at = load_started.elapsed().as_secs_f64();
-        let index_started = Instant::now();
         // Leak the mapping so it lives at a fixed address for the whole
         // process. A snapshot is single and process-lifetime, so never
         // unloading it costs nothing operationally — and it lets
-        // `tables()` yield `&'static`, the borrow the `Cow` rows need
-        // and the borrow the text index keys point into.
+        // `tables()` yield `&'static`, the borrow the `Cow` rows need.
         let mmap: &'static memmap2::Mmap = Box::leak(Box::new(mmap));
         let tables = unsafe { rkyv::access_unchecked::<ArchivedKaniSnapshot>(&mmap[..]) };
-        let indexes = build_indexes(tables);
         eprintln!(
-            "kaniran: rkyv snapshot {} ({} bytes, source {}): \
-             validated in {validated_at:.1}s, indexed in {:.1}s",
+            "kaniran: rkyv snapshot {} ({} bytes, source {}): validated in {validated_at:.1}s",
             path.display(),
             mmap.len(),
             tables.meta.source_db_name.as_str(),
-            index_started.elapsed().as_secs_f64(),
         );
-        Ok(Self {
-            inner: Box::leak(Box::new(KaniRkyvInner { mmap, indexes })),
-        })
+        Ok(Self { mmap })
     }
 
     /// The archived root. The buffer was validated once in
@@ -433,12 +137,28 @@ impl KaniRkyvBackend {
     /// `&'static` return rides on that leak: the archive bytes outlive
     /// every borrow handed out from them.
     fn tables(&self) -> &'static ArchivedKaniSnapshot {
-        let inner: &'static KaniRkyvInner = self.inner;
-        unsafe { rkyv::access_unchecked::<ArchivedKaniSnapshot>(&inner.mmap[..]) }
+        unsafe { rkyv::access_unchecked::<ArchivedKaniSnapshot>(&self.mmap[..]) }
     }
 
-    fn idx(&self) -> &KaniRkyvIndexes {
-        &self.inner.indexes
+    fn idx(&self) -> &'static ArchivedKaniSnapshotIndexes {
+        &self.tables().indexes
+    }
+
+    /// Row text for a `kanji_texts` ordinal — the resolver the
+    /// [`ArchivedKaniTextIndex`] searches with.
+    fn kanji_text_of(&self) -> impl Fn(u32) -> &'static str + Copy {
+        let tables = self.tables();
+        move |ordinal| tables.kanji_texts[ordinal as usize].text.as_str()
+    }
+
+    fn kana_text_of(&self) -> impl Fn(u32) -> &'static str + Copy {
+        let tables = self.tables();
+        move |ordinal| tables.kana_texts[ordinal as usize].text.as_str()
+    }
+
+    fn kanji_char_of(&self) -> impl Fn(u32) -> &'static str + Copy {
+        let tables = self.tables();
+        move |ordinal| tables.kanji[ordinal as usize].text.as_str()
     }
 }
 
@@ -538,35 +258,6 @@ fn dao_meaning(row: &<Meaning as rkyv::Archive>::Archived) -> Meaning {
     }
 }
 
-// --- ordinal helpers ---
-
-/// Merge per-key ordinal lists into one ascending (physical-order)
-/// list. Sort + dedup also absorbs duplicate input keys, matching
-/// `= ANY(array)` predicate semantics (a row matches once).
-fn merged_i32(index: &KaniIntOrdinalIndex, keys: &[i32]) -> Vec<u32> {
-    let mut ordinals: Vec<u32> = Vec::new();
-    for key in keys {
-        if let Some(list) = index.get(key) {
-            ordinals.extend_from_slice(list);
-        }
-    }
-    ordinals.sort_unstable();
-    ordinals.dedup();
-    ordinals
-}
-
-fn merged_str<S: AsRef<str>>(index: &KaniTextOrdinalIndex, keys: &[S]) -> Vec<u32> {
-    let mut ordinals: Vec<u32> = Vec::new();
-    for key in keys {
-        if let Some(list) = index.get(key.as_ref()) {
-            ordinals.extend_from_slice(list);
-        }
-    }
-    ordinals.sort_unstable();
-    ordinals.dedup();
-    ordinals
-}
-
 impl KaniBackend for KaniRkyvBackend {
     // --- entry ---
 
@@ -575,15 +266,15 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .entry_by_seq
-            .get(&seq)
-            .map(|&ordinal| dao_entry(&tables.entries[ordinal as usize])))
+            .get(seq)
+            .map(|ordinal| dao_entry(&tables.entries[ordinal as usize])))
     }
 
     fn root_seqs(&self, seqs: &[i32]) -> Result<Vec<i32>, crate::conn::KaniDbError> {
         let tables = self.tables();
         let mut ordinals: Vec<u32> = seqs
             .iter()
-            .filter_map(|seq| self.idx().entry_by_seq.get(seq).copied())
+            .filter_map(|seq| self.idx().entry_by_seq.get(*seq))
             .collect();
         ordinals.sort_unstable();
         ordinals.dedup();
@@ -599,14 +290,14 @@ impl KaniBackend for KaniRkyvBackend {
         let tables = self.tables();
         let indexes = self.idx();
         let mut seqs_out: Vec<i32> = Vec::new();
-        if let Some(list) = indexes.kana_text_by_text.get(text) {
-            for &ordinal in list {
+        if let Some(list) = indexes.kana_text_by_text.get(text, self.kana_text_of()) {
+            for ordinal in native(list) {
                 let row = &tables.kana_texts[ordinal as usize];
                 if row.ord.to_native() != 0 {
                     continue;
                 }
                 let seq = row.seq.to_native();
-                let Some(&entry_ordinal) = indexes.entry_by_seq.get(&seq) else {
+                let Some(entry_ordinal) = indexes.entry_by_seq.get(seq) else {
                     continue;
                 };
                 if !tables.entries[entry_ordinal as usize].root_p {
@@ -614,7 +305,7 @@ impl KaniBackend for KaniRkyvBackend {
                 }
                 // `k.text IS NULL` through the LEFT JOIN = the entry
                 // has no kanji_text rows at all.
-                if indexes.kanji_text_by_seq.contains_key(&seq) {
+                if indexes.kanji_text_by_seq.contains_key(seq) {
                     continue;
                 }
                 seqs_out.push(seq);
@@ -637,8 +328,8 @@ impl KaniBackend for KaniRkyvBackend {
         let tables = self.tables();
         let indexes = self.idx();
         let mut seqs_out: Vec<i32> = Vec::new();
-        if let Some(list) = indexes.kanji_text_by_text.get(text) {
-            for &ordinal in list {
+        if let Some(list) = indexes.kanji_text_by_text.get(text, self.kanji_text_of()) {
+            for ordinal in native(list) {
                 let row = &tables.kanji_texts[ordinal as usize];
                 if row.ord.to_native() != 0 {
                     continue;
@@ -646,9 +337,9 @@ impl KaniBackend for KaniRkyvBackend {
                 let seq = row.seq.to_native();
                 let has_reading = indexes
                     .kana_text_by_seq
-                    .get(&seq)
+                    .get(seq)
                     .is_some_and(|kana_list| {
-                        kana_list.iter().any(|&kana_ordinal| {
+                        native(kana_list).any(|kana_ordinal| {
                             let kana_row = &tables.kana_texts[kana_ordinal as usize];
                             kana_row.ord.to_native() == 0 && kana_row.text.as_str() == reading
                         })
@@ -680,14 +371,14 @@ impl KaniBackend for KaniRkyvBackend {
                 continue;
             };
             let seq = row.seq.to_native();
-            let Some(&entry_ordinal) = indexes.entry_by_seq.get(&seq) else {
+            let Some(entry_ordinal) = indexes.entry_by_seq.get(seq) else {
                 continue;
             };
             if !tables.entries[entry_ordinal as usize].root_p {
                 continue;
             }
-            if let Some(kana_list) = indexes.kana_text_by_seq.get(&seq) {
-                for &kana_ordinal in kana_list {
+            if let Some(kana_list) = indexes.kana_text_by_seq.get(seq) {
+                for kana_ordinal in native(kana_list) {
                     let kana_row = &tables.kana_texts[kana_ordinal as usize];
                     if kana_row.text.as_str() == best_kana.as_str() {
                         out.push((
@@ -707,9 +398,9 @@ impl KaniBackend for KaniRkyvBackend {
 
     fn headword_kanji_text(&self, seq: i32) -> Result<Option<Cow<'static, str>>, crate::conn::KaniDbError> {
         let tables = self.tables();
-        Ok(self.idx().kanji_text_by_seq.get(&seq).and_then(|list| {
-            list.iter()
-                .map(|&ordinal| &tables.kanji_texts[ordinal as usize])
+        Ok(self.idx().kanji_text_by_seq.get(seq).and_then(|list| {
+            native(list)
+                .map(|ordinal| &tables.kanji_texts[ordinal as usize])
                 .find(|row| row.ord.to_native() == 0)
                 .map(|row| Cow::Borrowed(row.text.as_str()))
         }))
@@ -717,9 +408,9 @@ impl KaniBackend for KaniRkyvBackend {
 
     fn headword_kana_text(&self, seq: i32) -> Result<Option<Cow<'static, str>>, crate::conn::KaniDbError> {
         let tables = self.tables();
-        Ok(self.idx().kana_text_by_seq.get(&seq).and_then(|list| {
-            list.iter()
-                .map(|&ordinal| &tables.kana_texts[ordinal as usize])
+        Ok(self.idx().kana_text_by_seq.get(seq).and_then(|list| {
+            native(list)
+                .map(|ordinal| &tables.kana_texts[ordinal as usize])
                 .find(|row| row.ord.to_native() == 0)
                 .map(|row| Cow::Borrowed(row.text.as_str()))
         }))
@@ -734,10 +425,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .kanji_text_by_seq
-            .get(&seq)
+            .get(seq)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.kanji_texts[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.kanji_texts[ordinal as usize])
                     .filter(|row| row.text.as_str() == text)
                     .map(dao_kanji_text)
                     .collect()
@@ -754,10 +445,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .kana_text_by_seq
-            .get(&seq)
+            .get(seq)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.kana_texts[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.kana_texts[ordinal as usize])
                     .filter(|row| row.text.as_str() == text)
                     .map(dao_kana_text)
                     .collect()
@@ -774,10 +465,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .kana_text_by_seq
-            .get(&seq)
+            .get(seq)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.kana_texts[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.kana_texts[ordinal as usize])
                     .filter(|row| texts.iter().any(|text| text == row.text.as_str()))
                     .map(dao_kana_text)
                     .collect()
@@ -794,10 +485,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .kanji_text_by_seq
-            .get(&seq)
+            .get(seq)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.kanji_texts[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.kanji_texts[ordinal as usize])
                     .filter(|row| texts.iter().any(|text| text == row.text.as_str()))
                     .map(dao_kanji_text)
                     .collect()
@@ -810,10 +501,10 @@ impl KaniBackend for KaniRkyvBackend {
         let mut rows: Vec<KanaText> = self
             .idx()
             .kana_text_by_seq
-            .get(&seq)
+            .get(seq)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| dao_kana_text(&tables.kana_texts[ordinal as usize]))
+                native(list)
+                    .map(|ordinal| dao_kana_text(&tables.kana_texts[ordinal as usize]))
                     .collect()
             })
             .unwrap_or_default();
@@ -844,10 +535,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .kana_text_by_text
-            .get(text)
+            .get(text, self.kana_text_of())
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| dao_kana_text(&tables.kana_texts[ordinal as usize]))
+                native(list)
+                    .map(|ordinal| dao_kana_text(&tables.kana_texts[ordinal as usize]))
                     .collect()
             })
             .unwrap_or_default())
@@ -858,10 +549,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .kanji_text_by_text
-            .get(text)
+            .get(text, self.kanji_text_of())
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| dao_kanji_text(&tables.kanji_texts[ordinal as usize]))
+                native(list)
+                    .map(|ordinal| dao_kanji_text(&tables.kanji_texts[ordinal as usize]))
                     .collect()
             })
             .unwrap_or_default())
@@ -872,15 +563,15 @@ impl KaniBackend for KaniRkyvBackend {
         let indexes = self.idx();
         Ok(indexes
             .kana_text_by_text
-            .get(text)
+            .get(text, self.kana_text_of())
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.kana_texts[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.kana_texts[ordinal as usize])
                     .filter(|row| {
                         indexes
                             .entry_by_seq
-                            .get(&row.seq.to_native())
-                            .is_some_and(|&entry_ordinal| {
+                            .get(row.seq.to_native())
+                            .is_some_and(|entry_ordinal| {
                                 tables.entries[entry_ordinal as usize].root_p
                             })
                     })
@@ -895,15 +586,15 @@ impl KaniBackend for KaniRkyvBackend {
         let indexes = self.idx();
         Ok(indexes
             .kanji_text_by_text
-            .get(text)
+            .get(text, self.kanji_text_of())
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.kanji_texts[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.kanji_texts[ordinal as usize])
                     .filter(|row| {
                         indexes
                             .entry_by_seq
-                            .get(&row.seq.to_native())
-                            .is_some_and(|&entry_ordinal| {
+                            .get(row.seq.to_native())
+                            .is_some_and(|entry_ordinal| {
                                 tables.entries[entry_ordinal as usize].root_p
                             })
                     })
@@ -918,7 +609,7 @@ impl KaniBackend for KaniRkyvBackend {
         texts: &[String],
     ) -> Result<Vec<KanaText>, crate::conn::KaniDbError> {
         let tables = self.tables();
-        Ok(merged_str(&self.idx().kana_text_by_text, texts)
+        Ok(merged_str(&self.idx().kana_text_by_text, texts, self.kana_text_of())
             .into_iter()
             .map(|ordinal| dao_kana_text(&tables.kana_texts[ordinal as usize]))
             .collect())
@@ -929,7 +620,7 @@ impl KaniBackend for KaniRkyvBackend {
         texts: &[String],
     ) -> Result<Vec<KanjiText>, crate::conn::KaniDbError> {
         let tables = self.tables();
-        Ok(merged_str(&self.idx().kanji_text_by_text, texts)
+        Ok(merged_str(&self.idx().kanji_text_by_text, texts, self.kanji_text_of())
             .into_iter()
             .map(|ordinal| dao_kanji_text(&tables.kanji_texts[ordinal as usize]))
             .collect())
@@ -942,7 +633,7 @@ impl KaniBackend for KaniRkyvBackend {
     ) -> Result<Vec<KanjiText>, crate::conn::KaniDbError> {
         let tables = self.tables();
         let seq_set: HashSet<i32> = seqs.iter().copied().collect();
-        Ok(merged_str(&self.idx().kanji_text_by_text, texts)
+        Ok(merged_str(&self.idx().kanji_text_by_text, texts, self.kanji_text_of())
             .into_iter()
             .map(|ordinal| &tables.kanji_texts[ordinal as usize])
             .filter(|row| seq_set.contains(&row.seq.to_native()))
@@ -957,7 +648,7 @@ impl KaniBackend for KaniRkyvBackend {
     ) -> Result<Vec<KanaText>, crate::conn::KaniDbError> {
         let tables = self.tables();
         let seq_set: HashSet<i32> = seqs.iter().copied().collect();
-        Ok(merged_str(&self.idx().kana_text_by_text, texts)
+        Ok(merged_str(&self.idx().kana_text_by_text, texts, self.kana_text_of())
             .into_iter()
             .map(|ordinal| &tables.kana_texts[ordinal as usize])
             .filter(|row| seq_set.contains(&row.seq.to_native()))
@@ -975,10 +666,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .kana_text_by_text
-            .get(text)
+            .get(text, self.kana_text_of())
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.kana_texts[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.kana_texts[ordinal as usize])
                     .filter(|row| seq_set.contains(&row.seq.to_native()))
                     .map(dao_kana_text)
                     .collect()
@@ -996,10 +687,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .kanji_text_by_text
-            .get(text)
+            .get(text, self.kanji_text_of())
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.kanji_texts[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.kanji_texts[ordinal as usize])
                     .filter(|row| seq_set.contains(&row.seq.to_native()))
                     .map(dao_kanji_text)
                     .collect()
@@ -1016,11 +707,11 @@ impl KaniBackend for KaniRkyvBackend {
         let indexes = self.idx();
         let from_set: HashSet<i32> = seqs.iter().copied().collect();
         let mut out: Vec<KanaText> = Vec::new();
-        if let Some(list) = indexes.kana_text_by_text.get(text) {
-            for &ordinal in list {
+        if let Some(list) = indexes.kana_text_by_text.get(text, self.kana_text_of()) {
+            for ordinal in native(list) {
                 let row = &tables.kana_texts[ordinal as usize];
-                if let Some(conj_list) = indexes.conj_by_seq.get(&row.seq.to_native()) {
-                    for &conj_ordinal in conj_list {
+                if let Some(conj_list) = indexes.conj_by_seq.get(row.seq.to_native()) {
+                    for conj_ordinal in native(conj_list) {
                         let conj = &tables.conjugations[conj_ordinal as usize];
                         if from_set.contains(&conj.seq_from.to_native()) {
                             // join multiplicity: one output row per
@@ -1043,11 +734,11 @@ impl KaniBackend for KaniRkyvBackend {
         let indexes = self.idx();
         let from_set: HashSet<i32> = seqs.iter().copied().collect();
         let mut out: Vec<KanjiText> = Vec::new();
-        if let Some(list) = indexes.kanji_text_by_text.get(text) {
-            for &ordinal in list {
+        if let Some(list) = indexes.kanji_text_by_text.get(text, self.kanji_text_of()) {
+            for ordinal in native(list) {
                 let row = &tables.kanji_texts[ordinal as usize];
-                if let Some(conj_list) = indexes.conj_by_seq.get(&row.seq.to_native()) {
-                    for &conj_ordinal in conj_list {
+                if let Some(conj_list) = indexes.conj_by_seq.get(row.seq.to_native()) {
+                    for conj_ordinal in native(conj_list) {
                         let conj = &tables.conjugations[conj_ordinal as usize];
                         if from_set.contains(&conj.seq_from.to_native()) {
                             out.push(dao_kanji_text(row));
@@ -1068,18 +759,18 @@ impl KaniBackend for KaniRkyvBackend {
         let indexes = self.idx();
         Ok(indexes
             .kana_text_by_text
-            .get(text)
+            .get(text, self.kana_text_of())
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.kana_texts[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.kana_texts[ordinal as usize])
                     .filter(|row| {
                         // DISTINCT collapses the join multiplicity:
                         // one output row if ANY matching pos prop.
                         indexes
                             .sense_prop_by_seq
-                            .get(&row.seq.to_native())
+                            .get(row.seq.to_native())
                             .is_some_and(|props| {
-                                props.iter().any(|&prop_ordinal| {
+                                native(props).any(|prop_ordinal| {
                                     let prop = &tables.sense_props[prop_ordinal as usize];
                                     prop.tag.as_str() == "pos"
                                         && posi.iter().any(|pos| pos == prop.text.as_str())
@@ -1101,16 +792,16 @@ impl KaniBackend for KaniRkyvBackend {
         let indexes = self.idx();
         Ok(indexes
             .kanji_text_by_text
-            .get(text)
+            .get(text, self.kanji_text_of())
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.kanji_texts[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.kanji_texts[ordinal as usize])
                     .filter(|row| {
                         indexes
                             .sense_prop_by_seq
-                            .get(&row.seq.to_native())
+                            .get(row.seq.to_native())
                             .is_some_and(|props| {
-                                props.iter().any(|&prop_ordinal| {
+                                native(props).any(|prop_ordinal| {
                                     let prop = &tables.sense_props[prop_ordinal as usize];
                                     prop.tag.as_str() == "pos"
                                         && posi.iter().any(|pos| pos == prop.text.as_str())
@@ -1128,14 +819,14 @@ impl KaniBackend for KaniRkyvBackend {
         let indexes = self.idx();
         let mut ordinals: Vec<u32> = indexes
             .kana_text_by_seq
-            .get(&seq)
-            .map(<[u32]>::to_vec)
+            .get(seq)
+            .map(|run| native(run).collect())
             .unwrap_or_default();
-        if let Some(conj_list) = indexes.conj_by_from.get(&seq) {
-            for &conj_ordinal in conj_list {
+        if let Some(conj_list) = indexes.conj_by_from.get(seq) {
+            for conj_ordinal in native(conj_list) {
                 let derived_seq = tables.conjugations[conj_ordinal as usize].seq.to_native();
-                if let Some(list) = indexes.kana_text_by_seq.get(&derived_seq) {
-                    ordinals.extend_from_slice(list);
+                if let Some(list) = indexes.kana_text_by_seq.get(derived_seq) {
+                    ordinals.extend(native(list));
                 }
             }
         }
@@ -1157,10 +848,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .kana_text_by_text
-            .get(text)
+            .get(text, self.kana_text_of())
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.kana_texts[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.kana_texts[ordinal as usize])
                     .filter(|row| row.seq.to_native() == seq)
                     .map(dao_kana_text)
                     .collect()
@@ -1173,10 +864,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .kana_text_by_text
-            .get(text)
+            .get(text, self.kana_text_of())
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| tables.kana_texts[ordinal as usize].seq.to_native())
+                native(list)
+                    .map(|ordinal| tables.kana_texts[ordinal as usize].seq.to_native())
                     .collect()
             })
             .unwrap_or_default())
@@ -1187,10 +878,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .kanji_text_by_text
-            .get(text)
+            .get(text, self.kanji_text_of())
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| tables.kanji_texts[ordinal as usize].seq.to_native())
+                native(list)
+                    .map(|ordinal| tables.kanji_texts[ordinal as usize].seq.to_native())
                     .collect()
             })
             .unwrap_or_default())
@@ -1221,10 +912,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .kana_text_by_seq
-            .get(&seq)
+            .get(seq)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.kana_texts[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.kana_texts[ordinal as usize])
                     .filter(|row| row.text.as_str() == text)
                     .map(|row| row.seq.to_native())
                     .collect()
@@ -1272,10 +963,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .conj_by_seq
-            .get(&seq)
+            .get(seq)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| dao_conjugation(&tables.conjugations[ordinal as usize]))
+                native(list)
+                    .map(|ordinal| dao_conjugation(&tables.conjugations[ordinal as usize]))
                     .collect()
             })
             .unwrap_or_default())
@@ -1290,10 +981,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .conj_by_seq
-            .get(&seq)
+            .get(seq)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.conjugations[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.conjugations[ordinal as usize])
                     .filter(|row| ids.contains(&row.id.to_native()))
                     .map(dao_conjugation)
                     .collect()
@@ -1310,10 +1001,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .conj_by_seq
-            .get(&seq)
+            .get(seq)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.conjugations[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.conjugations[ordinal as usize])
                     .filter(|row| row.seq_from.to_native() == from)
                     .map(dao_conjugation)
                     .collect()
@@ -1326,10 +1017,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .conj_by_seq
-            .get(&seq)
+            .get(seq)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.conjugations[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.conjugations[ordinal as usize])
                     .filter(|row| row.seq_via.as_ref().is_none())
                     .map(dao_conjugation)
                     .collect()
@@ -1352,10 +1043,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .conj_by_from
-            .get(&2755350)
+            .get(2755350)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.conjugations[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.conjugations[ordinal as usize])
                     .filter(|row| seq_set.contains(&row.seq.to_native()))
                     .map(|row| row.seq.to_native())
                     .collect()
@@ -1383,7 +1074,7 @@ impl KaniBackend for KaniRkyvBackend {
             .entries
             .iter()
             .map(|row| row.seq.to_native())
-            .filter(|seq| !indexes.conj_by_seq.contains_key(seq))
+            .filter(|seq| !indexes.conj_by_seq.contains_key(*seq))
             .collect())
     }
 
@@ -1394,10 +1085,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .conj_prop_by_conj_id
-            .get(&conj_id)
+            .get(conj_id)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| dao_conj_prop(&tables.conj_props[ordinal as usize]))
+                native(list)
+                    .map(|ordinal| dao_conj_prop(&tables.conj_props[ordinal as usize]))
                     .collect()
             })
             .unwrap_or_default())
@@ -1411,10 +1102,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .csr_by_conj_id
-            .get(&conj_id)
+            .get(conj_id)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| {
+                native(list)
+                    .map(|ordinal| {
                         let row = &tables.conj_source_readings[ordinal as usize];
                         (
                             Cow::Borrowed(row.text.as_str()),
@@ -1435,10 +1126,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .csr_by_conj_id
-            .get(&conj_id)
+            .get(conj_id)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.conj_source_readings[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.conj_source_readings[ordinal as usize])
                     .filter(|row| texts.iter().any(|text| text == row.text.as_str()))
                     .map(|row| {
                         (
@@ -1460,10 +1151,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .csr_by_conj_id
-            .get(&conj_id)
+            .get(conj_id)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.conj_source_readings[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.conj_source_readings[ordinal as usize])
                     .filter(|row| row.source_text.as_str() == source_text)
                     .map(|row| Cow::Borrowed(row.text.as_str()))
                     .collect()
@@ -1479,8 +1170,8 @@ impl KaniBackend for KaniRkyvBackend {
         let tables = self.tables();
         let indexes = self.idx();
         let mut out: Vec<(i32, i32)> = Vec::new();
-        if let Some(conj_list) = indexes.conj_by_seq.get(&seq) {
-            for &conj_ordinal in conj_list {
+        if let Some(conj_list) = indexes.conj_by_seq.get(seq) {
+            for conj_ordinal in native(conj_list) {
                 let conj = &tables.conjugations[conj_ordinal as usize];
                 let conj_id = conj.id.to_native();
                 let parent_seq = conj
@@ -1488,14 +1179,14 @@ impl KaniBackend for KaniRkyvBackend {
                     .as_ref()
                     .map(|via| via.to_native())
                     .unwrap_or_else(|| conj.seq_from.to_native());
-                if let Some(csr_list) = indexes.csr_by_conj_id.get(&conj_id) {
-                    for &csr_ordinal in csr_list {
+                if let Some(csr_list) = indexes.csr_by_conj_id.get(conj_id) {
+                    for csr_ordinal in native(csr_list) {
                         let csr = &tables.conj_source_readings[csr_ordinal as usize];
                         if csr.text.as_str() != text {
                             continue;
                         }
-                        if let Some(parent_rows) = indexes.kanji_text_by_seq.get(&parent_seq) {
-                            for &parent_ordinal in parent_rows {
+                        if let Some(parent_rows) = indexes.kanji_text_by_seq.get(parent_seq) {
+                            for parent_ordinal in native(parent_rows) {
                                 let parent = &tables.kanji_texts[parent_ordinal as usize];
                                 if parent.text.as_str() == csr.source_text.as_str() {
                                     out.push((parent.id.to_native(), conj_id));
@@ -1517,8 +1208,8 @@ impl KaniBackend for KaniRkyvBackend {
         let tables = self.tables();
         let indexes = self.idx();
         let mut out: Vec<(i32, i32)> = Vec::new();
-        if let Some(conj_list) = indexes.conj_by_seq.get(&seq) {
-            for &conj_ordinal in conj_list {
+        if let Some(conj_list) = indexes.conj_by_seq.get(seq) {
+            for conj_ordinal in native(conj_list) {
                 let conj = &tables.conjugations[conj_ordinal as usize];
                 let conj_id = conj.id.to_native();
                 let parent_seq = conj
@@ -1526,14 +1217,14 @@ impl KaniBackend for KaniRkyvBackend {
                     .as_ref()
                     .map(|via| via.to_native())
                     .unwrap_or_else(|| conj.seq_from.to_native());
-                if let Some(csr_list) = indexes.csr_by_conj_id.get(&conj_id) {
-                    for &csr_ordinal in csr_list {
+                if let Some(csr_list) = indexes.csr_by_conj_id.get(conj_id) {
+                    for csr_ordinal in native(csr_list) {
                         let csr = &tables.conj_source_readings[csr_ordinal as usize];
                         if csr.text.as_str() != text {
                             continue;
                         }
-                        if let Some(parent_rows) = indexes.kana_text_by_seq.get(&parent_seq) {
-                            for &parent_ordinal in parent_rows {
+                        if let Some(parent_rows) = indexes.kana_text_by_seq.get(parent_seq) {
+                            for parent_ordinal in native(parent_rows) {
                                 let parent = &tables.kana_texts[parent_ordinal as usize];
                                 if parent.text.as_str() == csr.source_text.as_str() {
                                     out.push((parent.id.to_native(), conj_id));
@@ -1557,10 +1248,10 @@ impl KaniBackend for KaniRkyvBackend {
         let indexes = self.idx();
         let mut senses: Vec<(i32, i32)> = indexes
             .sense_by_seq
-            .get(&seq)
+            .get(seq)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| {
+                native(list)
+                    .map(|ordinal| {
                         let row = &tables.senses[ordinal as usize];
                         (row.ord.to_native(), row.id.to_native())
                     })
@@ -1582,13 +1273,13 @@ impl KaniBackend for KaniRkyvBackend {
         let tables = self.tables();
         let indexes = self.idx();
         let mut rows: Vec<(i32, Cow<'static, str>, Cow<'static, str>, i32)> = Vec::new();
-        if let Some(sense_list) = indexes.sense_by_seq.get(&seq) {
-            for &sense_ordinal in sense_list {
+        if let Some(sense_list) = indexes.sense_by_seq.get(seq) {
+            for sense_ordinal in native(sense_list) {
                 let sense = &tables.senses[sense_ordinal as usize];
                 let sense_ord = sense.ord.to_native();
-                if let Some(prop_list) = indexes.sense_prop_by_sense_id.get(&sense.id.to_native())
+                if let Some(prop_list) = indexes.sense_prop_by_sense_id.get(sense.id.to_native())
                 {
-                    for &prop_ordinal in prop_list {
+                    for prop_ordinal in native(prop_list) {
                         let prop = &tables.sense_props[prop_ordinal as usize];
                         if tags.contains(&prop.tag.as_str()) {
                             rows.push((
@@ -1616,9 +1307,9 @@ impl KaniBackend for KaniRkyvBackend {
 
     fn first_sense_gloss(&self, seq: i32) -> Result<Option<Option<String>>, crate::conn::KaniDbError> {
         let tables = self.tables();
-        let first_sense = self.idx().sense_by_seq.get(&seq).and_then(|list| {
-            list.iter()
-                .map(|&ordinal| &tables.senses[ordinal as usize])
+        let first_sense = self.idx().sense_by_seq.get(seq).and_then(|list| {
+            native(list)
+                .map(|ordinal| &tables.senses[ordinal as usize])
                 .min_by_key(|row| row.ord.to_native())
         });
         Ok(first_sense.map(|sense| self.joined_gloss(sense.id.to_native())))
@@ -1631,15 +1322,15 @@ impl KaniBackend for KaniRkyvBackend {
     ) -> Result<Option<Option<String>>, crate::conn::KaniDbError> {
         let tables = self.tables();
         let indexes = self.idx();
-        let first_sense = indexes.sense_by_seq.get(&seq).and_then(|list| {
-            list.iter()
-                .map(|&ordinal| &tables.senses[ordinal as usize])
+        let first_sense = indexes.sense_by_seq.get(seq).and_then(|list| {
+            native(list)
+                .map(|ordinal| &tables.senses[ordinal as usize])
                 .filter(|sense| {
                     indexes
                         .sense_prop_by_sense_id
-                        .get(&sense.id.to_native())
+                        .get(sense.id.to_native())
                         .is_some_and(|props| {
-                            props.iter().any(|&prop_ordinal| {
+                            native(props).any(|prop_ordinal| {
                                 let prop = &tables.sense_props[prop_ordinal as usize];
                                 prop.tag.as_str() == "pos" && prop.text.as_str() == pos
                             })
@@ -1661,11 +1352,11 @@ impl KaniBackend for KaniRkyvBackend {
         unique_seqs.dedup();
         let mut out: Vec<(i32, Cow<'static, str>)> = Vec::new();
         for seq in unique_seqs {
-            if let Some(sense_list) = indexes.sense_by_seq.get(&seq) {
-                for &sense_ordinal in sense_list {
+            if let Some(sense_list) = indexes.sense_by_seq.get(seq) {
+                for sense_ordinal in native(sense_list) {
                     let sense_id = tables.senses[sense_ordinal as usize].id.to_native();
-                    if let Some(gloss_list) = indexes.gloss_by_sense_id.get(&sense_id) {
-                        for &gloss_ordinal in gloss_list {
+                    if let Some(gloss_list) = indexes.gloss_by_sense_id.get(sense_id) {
+                        for gloss_ordinal in native(gloss_list) {
                             let gloss = &tables.glosses[gloss_ordinal as usize];
                             out.push((seq, Cow::Borrowed(gloss.text.as_str())));
                         }
@@ -1713,9 +1404,9 @@ impl KaniBackend for KaniRkyvBackend {
             }
             let sense_is_arch = indexes
                 .sense_prop_by_sense_id
-                .get(&prop.sense_id.to_native())
+                .get(prop.sense_id.to_native())
                 .is_some_and(|props| {
-                    props.iter().any(|&other_ordinal| {
+                    native(props).any(|other_ordinal| {
                         let other = &tables.sense_props[other_ordinal as usize];
                         other.tag.as_str() == "misc"
                             && matches!(other.text.as_str(), "arch" | "obsc" | "rare")
@@ -1741,9 +1432,9 @@ impl KaniBackend for KaniRkyvBackend {
             let seq = sense.seq.to_native();
             let sense_has_arch = indexes
                 .sense_prop_by_sense_id
-                .get(&sense.id.to_native())
+                .get(sense.id.to_native())
                 .is_some_and(|props| {
-                    props.iter().any(|&prop_ordinal| {
+                    native(props).any(|prop_ordinal| {
                         let prop = &tables.sense_props[prop_ordinal as usize];
                         prop.tag.as_str() == "misc"
                             && matches!(prop.text.as_str(), "arch" | "obsc" | "rare")
@@ -1797,12 +1488,11 @@ impl KaniBackend for KaniRkyvBackend {
             // sharing the sense.
             let ctr_matches = indexes
                 .sense_prop_by_sense_id
-                .get(&prop.sense_id.to_native())
+                .get(prop.sense_id.to_native())
                 .map(|props| {
-                    props
-                        .iter()
-                        .filter(|&&other_ordinal| {
-                            let other = &tables.sense_props[other_ordinal as usize];
+                    native(props)
+                        .filter(|other_ordinal| {
+                            let other = &tables.sense_props[*other_ordinal as usize];
                             other.tag.as_str() == "pos" && other.text.as_str() == "ctr"
                         })
                         .count()
@@ -1823,10 +1513,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .restricted_by_seq
-            .get(&seq)
+            .get(seq)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| {
+                native(list)
+                    .map(|ordinal| {
                         let row = &tables.restricted_readings[ordinal as usize];
                         (
                             Cow::Borrowed(row.reading.as_str()),
@@ -1848,10 +1538,10 @@ impl KaniBackend for KaniRkyvBackend {
         let mut rows: Vec<Reading> = self
             .idx()
             .reading_by_kanji_id
-            .get(&kanji_id)
+            .get(kanji_id)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| &tables.readings[ordinal as usize])
+                native(list)
+                    .map(|ordinal| &tables.readings[ordinal as usize])
                     .filter(|row| row.reading_type.as_str() != "ja_na")
                     .map(dao_reading)
                     .collect()
@@ -1871,10 +1561,10 @@ impl KaniBackend for KaniRkyvBackend {
         let mut rows: Vec<Meaning> = self
             .idx()
             .meaning_by_kanji_id
-            .get(&kanji_id)
+            .get(kanji_id)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| dao_meaning(&tables.meanings[ordinal as usize]))
+                native(list)
+                    .map(|ordinal| dao_meaning(&tables.meanings[ordinal as usize]))
                     .collect()
             })
             .unwrap_or_default();
@@ -1889,8 +1579,8 @@ impl KaniBackend for KaniRkyvBackend {
         let tables = self.tables();
         let mut seen: HashSet<&'static str> = HashSet::new();
         let mut out: Vec<Cow<'static, str>> = Vec::new();
-        if let Some(list) = self.idx().okurigana_by_reading_id.get(&reading_id) {
-            for &ordinal in list {
+        if let Some(list) = self.idx().okurigana_by_reading_id.get(reading_id) {
+            for ordinal in native(list) {
                 let text = tables.okurigana[ordinal as usize].text.as_str();
                 if seen.insert(text) {
                     out.push(Cow::Borrowed(text));
@@ -1905,10 +1595,10 @@ impl KaniBackend for KaniRkyvBackend {
         Ok(self
             .idx()
             .kanji_by_text
-            .get(text)
+            .get(text, self.kanji_char_of())
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| dao_kanji(&tables.kanji[ordinal as usize]))
+                native(list)
+                    .map(|ordinal| dao_kanji(&tables.kanji[ordinal as usize]))
                     .collect()
             })
             .unwrap_or_default())
@@ -1923,13 +1613,13 @@ impl KaniBackend for KaniRkyvBackend {
         let tables = self.tables();
         let indexes = self.idx();
         let mut out: Vec<(i32, i32, Option<i32>)> = Vec::new();
-        if let Some(kanji_list) = indexes.kanji_by_text.get(kanji) {
-            for &kanji_ordinal in kanji_list {
+        if let Some(kanji_list) = indexes.kanji_by_text.get(kanji, self.kanji_char_of()) {
+            for kanji_ordinal in native(kanji_list) {
                 let kanji_row = &tables.kanji[kanji_ordinal as usize];
                 if let Some(reading_list) =
-                    indexes.reading_by_kanji_id.get(&kanji_row.id.to_native())
+                    indexes.reading_by_kanji_id.get(kanji_row.id.to_native())
                 {
-                    for &reading_ordinal in reading_list {
+                    for reading_ordinal in native(reading_list) {
                         let reading_row = &tables.readings[reading_ordinal as usize];
                         if reading_row.text.as_str() == reading
                             && reading_row.reading_type.as_str() == reading_type
@@ -1955,11 +1645,11 @@ impl KaniBackend for KaniRkyvBackend {
         let tables = self.tables();
         let indexes = self.idx();
         let mut rows: Vec<(i32, Cow<'static, str>, Cow<'static, str>)> = Vec::new();
-        if let Some(kanji_list) = indexes.kanji_by_text.get(text) {
-            for &kanji_ordinal in kanji_list {
+        if let Some(kanji_list) = indexes.kanji_by_text.get(text, self.kanji_char_of()) {
+            for kanji_ordinal in native(kanji_list) {
                 let kanji_id = tables.kanji[kanji_ordinal as usize].id.to_native();
-                if let Some(reading_list) = indexes.reading_by_kanji_id.get(&kanji_id) {
-                    for &reading_ordinal in reading_list {
+                if let Some(reading_list) = indexes.reading_by_kanji_id.get(kanji_id) {
+                    for reading_ordinal in native(reading_list) {
                         let reading_row = &tables.readings[reading_ordinal as usize];
                         let reading_type = reading_row.reading_type.as_str();
                         if typeset.iter().any(|excluded| excluded == reading_type) {
@@ -1991,10 +1681,10 @@ impl KaniRkyvBackend {
         let mut glosses: Vec<(i32, &str)> = self
             .idx()
             .gloss_by_sense_id
-            .get(&sense_id)
+            .get(sense_id)
             .map(|list| {
-                list.iter()
-                    .map(|&ordinal| {
+                native(list)
+                    .map(|ordinal| {
                         let row = &tables.glosses[ordinal as usize];
                         (row.ord.to_native(), row.text.as_str())
                     })
