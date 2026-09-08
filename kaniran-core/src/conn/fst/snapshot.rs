@@ -16,7 +16,7 @@ pub const KANI_FST_MAGIC: [u8; 8] = *b"KANIFST1";
 /// Bumped on any change to [`KaniFstSnapshot`] or the row structs
 /// it contains. Readers will refuse an archive whose header version
 /// (and [`KaniFstSnapshotMeta::format_version`]) differs.
-pub const KANI_FST_FORMAT_VERSION: u32 = 5;
+pub const KANI_FST_FORMAT_VERSION: u32 = 1;
 
 /// Header length in bytes: magic + little-endian `u32` version + zero
 /// padding. A multiple of 16 so the rkyv payload keeps the mmap's
@@ -45,7 +45,7 @@ pub fn kani_fst_header_version(bytes: &[u8]) -> Option<u32> {
 ///
 /// ```text
 /// KaniFstSnapshotMeta {
-///     format_version: 5,
+///     format_version: 1,
 ///     source_db_name: "ichiran_latest",
 ///     dumped_at_unix_seconds: 1781050000,
 /// }
