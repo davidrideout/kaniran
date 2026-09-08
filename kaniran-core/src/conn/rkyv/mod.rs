@@ -1,6 +1,6 @@
 //! Rust-only sidecar (feature `rkyv`): the in-memory implementation of
 //! [`KaniBackend`], serving every lookup from a memory-mapped
-//! [`KaniSnapshot`](crate::conn::kani_snapshot::KaniSnapshot) archive
+//! [`KaniSnapshot`](crate::conn::rkyv::snapshot::KaniSnapshot) archive
 //! written by `kaniran-rkyv-dumper`.
 //!
 //! Faithfulness to Postgres rests on row ORDER. The archive stores
@@ -19,8 +19,10 @@
 //! to first occurrence. The 252k audit measures whatever divergence
 //! remains.
 
+pub mod snapshot;
+
 use crate::conn::kani_backend::KaniBackend;
-use crate::conn::kani_snapshot::{
+use crate::conn::rkyv::snapshot::{
     ArchivedKaniKanaTextRow, ArchivedKaniKanjiTextRow, ArchivedKaniSnapshot,
     ArchivedKaniSnapshotIndexes, ArchivedKaniTextIndex, KaniArchivedOrdinal,
     KANI_SNAPSHOT_FORMAT_VERSION,
@@ -53,7 +55,7 @@ fn native(ordinals: &[KaniArchivedOrdinal]) -> impl Iterator<Item = u32> + '_ {
 /// list. Sort + dedup also absorbs duplicate input keys, matching
 /// `= ANY(array)` predicate semantics (a row matches once).
 fn merged_i32(
-    index: &crate::conn::kani_snapshot::ArchivedKaniIntSpanIndex,
+    index: &crate::conn::rkyv::snapshot::ArchivedKaniIntSpanIndex,
     keys: &[i32],
 ) -> Vec<u32> {
     let mut ordinals: Vec<u32> = Vec::new();

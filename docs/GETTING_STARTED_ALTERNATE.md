@@ -141,3 +141,8 @@ if omitted); `--out` is where the archive is written. The dump streams
 every table in physical row order, so the archive reproduces Postgres's
 query orderings exactly. Expect peak memory roughly twice the archive
 size; the on-disk table sizes printed at the start show the magnitude.
+
+The command above writes the full-format archive (~2.1 GB). Passing
+`--format fst` writes the FST format instead (~520 MB), which
+has a slight performance decrease (~7%) but with the benefit of much
+lower memory usage.

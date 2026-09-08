@@ -6,7 +6,7 @@
 //!
 //! Lookups are synchronous and fail with [`kani_db_error::KaniDbError`].
 //! The default build's only backend is the memory-mapped rkyv snapshot
-//! ([`kani_rkyv_backend`]), selected via `DATABASE_URL=memory://<path>`.
+//! ([`rkyv`]), selected via `DATABASE_URL=memory://<path>`.
 //! The `postgres` feature adds the runtime-swappable Postgres backend
 //! ([`kani_postgres_backend`]), selected via `DATABASE_URL=postgres://...`.
 
@@ -18,8 +18,8 @@ pub mod kani_db_error;
 #[cfg(feature = "postgres")]
 pub mod kani_postgres_backend;
 #[cfg(feature = "rkyv")]
-pub mod kani_rkyv_backend;
+pub mod fst;
 #[cfg(feature = "rkyv")]
-pub mod kani_snapshot;
+pub mod rkyv;
 
 pub use kani_db_error::KaniDbError;

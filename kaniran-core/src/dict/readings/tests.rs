@@ -168,6 +168,57 @@ mod find_substring_words {
         );
     }
 
+    /// Variants return identical maps — same keys, variants,
+    /// bucket rows in the same order. Skips on
+    /// stores without one (the probed path is then the only path).
+    #[test]
+    fn swept_equals_probed() {
+        let ctx = ctx_from_env();
+        let mut lens: Vec<u32> = Vec::new();
+        if !ctx.store.kani_surface_prefix_lens("", &mut lens) {
+            eprintln!("store has no surface-prefix FST — nothing to compare");
+            return;
+        }
+        // Real corpus sentences; sticky both computed (find-sticky-positions
+        // yields non-empty lists for the っ/ッ/ー sentences) and forced, to
+        // exercise the sticky start/end filters.
+        let sentences = [
+            "私は魚を食べたい",
+            "ちょっと待ってください",
+            "東京タワーはどこにありますか",
+            "彼は日本語を話すことができます",
+            "体にいいから毎朝走っています",
+        ];
+        for sentence in sentences {
+            let computed_sticky = crate::dict::scoring::score::find_sticky_positions(sentence);
+            let forced_sticky: Vec<usize> = vec![1, 4];
+            for sticky in [&computed_sticky, &forced_sticky] {
+                let swept = crate::dict::readings::find_substring_words_prefix_walk(
+                    &ctx,
+                    sentence,
+                    sticky,
+                    Vec::new(),
+                )
+                .unwrap();
+                let probed =
+                    crate::dict::readings::find_substring_words_probed(&ctx, sentence, sticky)
+                        .unwrap();
+                assert_eq!(
+                    keys_sorted(&swept),
+                    keys_sorted(&probed),
+                    "key sets diverge on {sentence:?} sticky {sticky:?}",
+                );
+                for key in keys_sorted(&probed) {
+                    assert_eq!(
+                        format!("{:?}", swept.get(&key)),
+                        format!("{:?}", probed.get(&key)),
+                        "bucket diverges for {key:?} on {sentence:?} sticky {sticky:?}",
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn mixed_kana_kanji_three_keys() {
         // '猫が': が (7 kana), 猫 (2 kanji), 猫が (empty, kanji-classified
@@ -369,7 +420,7 @@ mod find_words_seqs {
     fn mixed_two_words() {
         let ctx = ctx();
         let result = find_words_seqs(&ctx, &["食べる", "たべる"], &[1358280])
-            
+
             .unwrap();
         assert_eq!(result.len(), 2);
         assert_eq!(describe(&result[0]), ("kanji", 1358280, "食べる"));
@@ -382,7 +433,7 @@ mod find_words_seqs {
     fn mixed_partition() {
         let ctx = ctx();
         let result = find_words_seqs(&ctx, &["見る", "みる", "食べる"], &[1259290, 1358280])
-            
+
             .unwrap();
         assert_eq!(result.len(), 3);
         let kana_start = result
@@ -412,7 +463,7 @@ mod find_words_seqs {
     fn no_match_seq() {
         let ctx = ctx();
         let result = find_words_seqs(&ctx, &["食べる"], &[9999999])
-            
+
             .unwrap();
         assert!(result.is_empty());
     }

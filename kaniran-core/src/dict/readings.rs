@@ -336,7 +336,123 @@ pub fn find_word<'a>(
 /// bulk-fetches the matching `kana_text` / `kanji_text` rows, bucketed
 /// by substring text. Substrings absent from the database still get an
 /// empty hash entry, signalling that the lookup already ran.
+///
+/// Deliberate divergence: when the store carries a surface-prefix FST,
+/// the dictionary substrings are discovered with one prefix walk per
+/// start position instead of probing every substring; both variants
+/// return identical maps.
 pub fn find_substring_words(
+    ctx: &KaniranContext,
+    str: &str,
+    sticky: &[usize],
+) -> Result<SubstringHash, crate::conn::KaniDbError> {
+    let mut walk_lens: Vec<u32> = Vec::new();
+    if ctx.store.kani_surface_prefix_lens("", &mut walk_lens) {
+        return find_substring_words_prefix_walk(ctx, str, sticky, walk_lens);
+    }
+    find_substring_words_probed(ctx, str, sticky)
+}
+
+/// Prefix-walk variant of [`find_substring_words`]: matched keys come from
+/// the automaton walks; every enumerated substring still gets its
+/// empty hash entry, and rows are fetched and bucketed exactly as the
+/// probed variant does.
+fn find_substring_words_prefix_walk(
+    ctx: &KaniranContext,
+    str: &str,
+    sticky: &[usize],
+    mut walk_lens: Vec<u32>,
+) -> Result<SubstringHash, crate::conn::KaniDbError> {
+    // Character-boundary byte offsets (plus the final length): the
+    // walk consumes byte slices while `sticky` and *max-word-length*
+    // count characters.
+    let byte_offsets: Vec<usize> = str
+        .char_indices()
+        .map(|(byte_index, _)| byte_index)
+        .chain(std::iter::once(str.len()))
+        .collect();
+    let char_count = byte_offsets.len() - 1;
+
+    let mut substring_hash = SubstringHash::new();
+    let mut kana_keys: Vec<String> = Vec::new();
+    let mut kanji_keys: Vec<String> = Vec::new();
+    for start in 0..char_count {
+        if sticky.contains(&start) {
+            continue;
+        }
+        let end_max = char_count.min(start + MAX_WORD_LENGTH);
+        // dict.lisp:510 — every enumerated substring gets an entry up
+        // front (empty = "the lookup already ran"), as the probed
+        // variant pre-populates from its key lists.
+        for end in (start + 1)..=end_max {
+            if sticky.contains(&end) {
+                continue;
+            }
+            let part = &str[byte_offsets[start]..byte_offsets[end]];
+            if !substring_hash.contains_key(part) {
+                let empty = if test_word(part, CharClass::Kana) {
+                    FindWordRows::Kana(Vec::new())
+                } else {
+                    FindWordRows::Kanji(Vec::new())
+                };
+                substring_hash.insert(part.to_string(), empty);
+            }
+        }
+        // One walk down the automaton replaces the per-substring probes.
+        walk_lens.clear();
+        let suffix = &str[byte_offsets[start]..byte_offsets[end_max]];
+        ctx.store.kani_surface_prefix_lens(suffix, &mut walk_lens);
+        for &matched_byte_len in &walk_lens {
+            let end_byte = byte_offsets[start] + matched_byte_len as usize;
+            // Matched keys are whole UTF-8 texts, so `end_byte` is a
+            // character boundary within (start, end_max].
+            let end = start
+                + 1
+                + byte_offsets[start + 1..=end_max]
+                    .binary_search(&end_byte)
+                    .unwrap_or_else(|_| {
+                        panic!("prefix walk emitted non-boundary byte length {matched_byte_len}")
+                    });
+            if sticky.contains(&end) {
+                continue;
+            }
+            let part = &str[byte_offsets[start]..end_byte];
+            if test_word(part, CharClass::Kana) {
+                kana_keys.push(part.to_string());
+            } else {
+                kanji_keys.push(part.to_string());
+            }
+        }
+    }
+    kana_keys.sort();
+    kana_keys.dedup();
+    kanji_keys.sort();
+    kanji_keys.dedup();
+
+    if !kana_keys.is_empty() {
+        let rows: Vec<KanaText> = ctx.store.kana_texts_by_text_any(&kana_keys)?;
+        // dict.lisp:517 — reversed append mirrors CL `push` (see the
+        // probed variant's kana loop).
+        for kt in rows.into_iter().rev() {
+            if let Some(FindWordRows::Kana(bucket)) = substring_hash.get_mut(&*kt.text) {
+                bucket.push(kt);
+            }
+        }
+    }
+    if !kanji_keys.is_empty() {
+        let rows: Vec<KanjiText> = ctx.store.kanji_texts_by_text_any(&kanji_keys)?;
+        for kt in rows.into_iter().rev() {
+            if let Some(FindWordRows::Kanji(bucket)) = substring_hash.get_mut(&*kt.text) {
+                bucket.push(kt);
+            }
+        }
+    }
+    Ok(substring_hash)
+}
+
+/// Probed variant of [`find_substring_words`] — the direct port body,
+/// serving stores without a surface-prefix FST.
+fn find_substring_words_probed(
     ctx: &KaniranContext,
     str: &str,
     sticky: &[usize],

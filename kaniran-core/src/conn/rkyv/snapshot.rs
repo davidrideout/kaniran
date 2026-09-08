@@ -228,7 +228,7 @@ impl ArchivedKaniTextIndex {
 
 /// Every lookup index the backend serves queries from, computed by the
 /// dumper. Names match the query shapes in
-/// [`KaniRkyvBackend`](crate::conn::kani_rkyv_backend::KaniRkyvBackend):
+/// [`KaniRkyvBackend`](crate::conn::rkyv::KaniRkyvBackend):
 /// `*_by_id` and `entry_by_seq` are unique-key, the rest are runs.
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct KaniSnapshotIndexes {

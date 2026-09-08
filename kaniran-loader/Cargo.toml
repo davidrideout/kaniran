@@ -18,6 +18,7 @@ roxmltree = { workspace = true }
 indexmap = { workspace = true }
 rkyv = { workspace = true }
 memmap2 = { workspace = true }
+fst = { workspace = true }
 futures-util = { workspace = true }
 clap = { version = "4", features = ["derive"] }
 

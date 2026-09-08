@@ -182,13 +182,14 @@ impl KaniranContext {
         Self { split_map: SplitMapKind::SegSplit, ..self.clone() }
     }
 
-    /// True when the runtime store is the rkyv snapshot backend
-    /// (`DATABASE_URL=memory://...`). Always true now that Postgres is
-    /// gone; kept so callers that branch on it compile unchanged.
+    /// True when the runtime store is a memory-mapped snapshot backend
+    /// (`DATABASE_URL=memory://...`, full or FST). Always true now
+    /// that Postgres is gone; kept so callers that branch on it
+    /// compile unchanged.
     pub fn is_rkyv(&self) -> bool {
         #[cfg(feature = "rkyv")]
         {
-            matches!(self.store, KaniStore::Rkyv(_))
+            matches!(self.store, KaniStore::Rkyv(_) | KaniStore::Fst(_))
         }
         #[cfg(not(feature = "rkyv"))]
         {
@@ -320,7 +321,7 @@ impl KaniranContext {
         match &self.store {
             KaniStore::Postgres(backend) => backend.block_on(fut),
             #[cfg(feature = "rkyv")]
-            KaniStore::Rkyv(_) => {
+            KaniStore::Rkyv(_) | KaniStore::Fst(_) => {
                 panic!("KaniranContext::block_on requires the Postgres backend (build-time loaders)")
             }
         }
@@ -348,7 +349,21 @@ fn build_backend(url: &str) -> Result<BuiltBackend, Error> {
         }
         #[cfg(feature = "rkyv")]
         {
-            let backend = crate::conn::kani_rkyv_backend::KaniRkyvBackend::from_file(
+            // Same URL scheme for both archive formats: an FST
+            // archive announces itself with a 16-byte KANIFST
+            // header; anything else is a full snapshot.
+            if snapshot_file_is_fst(path).map_err(Error::Snapshot)? {
+                let backend = crate::conn::fst::KaniFstBackend::from_file(
+                    std::path::Path::new(path),
+                )
+                .map_err(Error::Snapshot)?;
+                return Ok(BuiltBackend {
+                    store: KaniStore::Fst(backend),
+                    #[cfg(feature = "postgres")]
+                    pool: None,
+                });
+            }
+            let backend = crate::conn::rkyv::KaniRkyvBackend::from_file(
                 std::path::Path::new(path),
             )
             .map_err(Error::Snapshot)?;
@@ -385,4 +400,22 @@ fn build_backend(url: &str) -> Result<BuiltBackend, Error> {
     Err(Error::Snapshot(format!(
         "only memory://<archive> URLs are supported after the Postgres backend removal; got `{url}`"
     )))
+}
+
+/// Sniff the first bytes of a `memory://` archive: true when the file
+/// starts with the FST-format header.
+#[cfg(feature = "rkyv")]
+fn snapshot_file_is_fst(path: &str) -> Result<bool, String> {
+    use std::io::Read;
+    let mut header = [0u8; crate::conn::fst::snapshot::KANI_FST_HEADER_LEN];
+    let mut file = std::fs::File::open(path)
+        .map_err(|open_error| format!("open {path}: {open_error}"))?;
+    match file.read_exact(&mut header) {
+        Ok(()) => Ok(crate::conn::fst::snapshot::kani_fst_header_version(&header)
+            .is_some()),
+        // Shorter than a header — necessarily not an FST archive;
+        // let the full-snapshot loader produce its own error.
+        Err(read_error) if read_error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(read_error) => Err(format!("read {path}: {read_error}")),
+    }
 }

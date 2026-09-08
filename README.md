@@ -42,6 +42,15 @@ kaniran runs against an rkyv archive of ichiran's dictionary. Building it is a t
 
    The archive is self-contained — once it exists you don't need Postgres again.
 
+   Two archive formats exist: The default is the full snapshot (fastest lookups). Adding `--format fst` produces a much smaller archive that stores conjugated forms as derivation records behind an FST. Either file works everywhere a `memory://` URL is accepted — the backend is chosen automatically from the file itself.
+
+   | Backend | Disk | Resident memory | Sentences/sec (1 thread) | Sentences/sec (8 threads) |
+   |---|---|---|---|---|
+   | Full (default) | 2.11 GB | 2.15 GB | 1,015 | 5,906 |
+   | FST (`--format fst`) | 519 MB | 790 MB | 1,005 | 5,829 |
+
+   Measured 2026-09-07 on a MacBook Pro (Apple M1 Pro, 10 cores, 16 GB RAM), segmenting a 252,342-sentence corpus end to end with a warm page cache. Resident memory is max RSS and is mostly memory-mapped archive pages, which the OS reclaims under pressure; anonymous heap is ~285 MB for both backends.
+
 Alternatively, you can build the database yourself from the source JMdict + kanjidic2 data instead of restoring the prebuilt dump (then dump it to an archive the same way) — see [docs/GETTING_STARTED_ALTERNATE.md](docs/GETTING_STARTED_ALTERNATE.md).
 
 ## 2. Configure the connection

@@ -1,28 +1,32 @@
-//! Optional binary (feature `rkyv-dump`): dumps the runtime dictionary
-//! tables of a kaniran Postgres database into one rkyv archive
-//! ([`KaniSnapshot`]). Every table is fetched `ORDER BY ctid` so the
-//! archive preserves physical row order — the order Postgres returns
-//! rows for the seam's `ORDER BY`-less queries — letting the in-memory
-//! backend reproduce those orderings exactly.
+//! Dumps the runtime dictionary tables of a kaniran Postgres database
+//! into one rkyv archive: the full [`KaniSnapshot`] by default, or the
+//! FST [`KaniFstSnapshot`] with `--format fst`.
 //!
 //! ```sh
-//! cargo run --release -p kaniran-cli --features rkyv-dump \
-//!     --bin kaniran-rkyv-dumper -- --out kaniran_snapshot.rkyv
+//! cargo run --release -p kaniran-loader --bin kaniran-rkyv-dumper -- \
+//!     --out kaniran_snapshot.rkyv [--format fst]
 //! ```
 //!
-//! It also computes the lookup indexes the backend used to build at
-//! startup, so the archive ships them ready to map.
-//!
-//! Peak memory is roughly two and a half times the archive size (the
-//! row vectors, the indexes over them, and the serialization buffer);
-//! the on-disk table sizes printed at start give the magnitude before
-//! any heavy work begins.
+//! Peak memory is roughly two and a half times the archive size.
 
 use clap::Parser;
 use futures_util::TryStreamExt;
 use kaniran_core::conn::get_ichiran_connection_env::get_ichiran_connection_env;
-use std::collections::{HashMap, HashSet};
-use kaniran_core::conn::kani_snapshot::{
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use kaniran_core::conn::fst::{
+    kani_build_surface_prefix_fst, kani_fst_header, kani_pack_conj_prop, ArchivedKaniFstSnapshot,
+    KaniFstCsrOverridePairRow, KaniFstCsrOverridesTable, KaniFstEntryRow,
+    KaniFstExtraPropsTable, KaniFstFlatConjRow, KaniFstGlossRow, KaniFstIndexes,
+    KaniFstKanaTextRow, KaniFstKanjiRow, KaniFstKanjiTextRow, KaniFstMeaningRow,
+    KaniFstOkuriganaRow, KaniFstReadingRow, KaniFstRestrictedReadingRow,
+    KaniFstSensePropRow, KaniFstSenseRow, KaniFstSnapshot, KaniFstSnapshotMeta,
+    KaniFstSurfaceRowInput, KaniFstSurfaceTable, KANI_FST_FORMAT_VERSION,
+    KANI_CONJ_PROP_ESCAPE,
+};
+use kaniran_core::conn::fst::{
+    regenerate_row_sources_from_readings, KaniConjBaseReading,
+};
+use kaniran_core::conn::rkyv::snapshot::{
     kani_text_prefix, ArchivedKaniSnapshot, KaniIntSpanIndex, KaniKanaTextRow, KaniKanjiTextRow,
     KaniSnapshot, KaniSnapshotIndexes, KaniSnapshotMeta, KaniTextIndex, KaniUniqueKeyIndex,
     KANI_ORDINAL_ABSENT, KANI_SNAPSHOT_FORMAT_VERSION,
@@ -72,6 +76,17 @@ struct Args {
     /// archive is not a faithful snapshot.
     #[arg(long)]
     limit: Option<i64>,
+
+    /// Archive format: the full snapshot (default) or the FST
+    /// snapshot.
+    #[arg(long, value_enum, default_value = "full")]
+    format: DumpFormat,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum DumpFormat {
+    Full,
+    Fst,
 }
 
 /// `1234567` → `"1,234,567"`.
@@ -261,9 +276,9 @@ async fn pin_ambiguous_sense_prop_order(
     Ok(())
 }
 
-/// The fetched row vectors, held together so index construction takes
-/// one borrow instead of fourteen. Moved field-by-field into the
-/// [`KaniSnapshot`] once the indexes over them exist.
+
+/// The fetched row vectors. Moved field-by-field into [`KaniSnapshot`]
+/// after index construction.
 struct KaniDumpedTables {
     entries: Vec<Entry>,
     kanji_texts: Vec<KaniKanjiTextRow>,
@@ -307,10 +322,7 @@ fn unique_key_index(label: &str, keys: &[i32]) -> KaniUniqueKeyIndex {
 }
 
 /// Direct-indexed index from key to that key's run of row ordinals.
-/// Counts each key's rows, lays the runs out in key order, then fills
-/// them walking the rows in order — so every run ends up ascending,
-/// which is the physical row order the backend reproduces Postgres
-/// result orderings from.
+/// Every run comes out ascending — physical row order.
 fn int_span_index(keys: &[i32]) -> KaniIntSpanIndex {
     let (min_key, span) = key_range(keys);
     let mut offsets = vec![0u32; span + 1];
@@ -335,10 +347,9 @@ fn int_span_index(keys: &[i32]) -> KaniIntSpanIndex {
     }
 }
 
-/// Text index: row ordinals permuted into (row text, ordinal) order,
-/// so one key's rows form one ascending run, plus each row's 8-byte
-/// key prefix. The ordinal tie-break is explicit rather than left to
-/// sort stability.
+/// Text index: row ordinals permuted into (row text, ordinal) order
+/// — one key's rows form one ascending run — plus each row's 8-byte
+/// key prefix.
 fn text_index(texts: &[&str]) -> KaniTextIndex {
     let mut ordinals: Vec<u32> = (0..texts.len() as u32).collect();
     ordinals.sort_unstable_by(|left, right| {
@@ -353,9 +364,8 @@ fn text_index(texts: &[&str]) -> KaniTextIndex {
     KaniTextIndex { prefixes, ordinals }
 }
 
-/// The faithfulness contract, checked rather than assumed: each run
-/// ascends, holds only rows carrying that key, and the runs together
-/// account for every row exactly once.
+/// Checks: each run ascends, holds only rows carrying that key, and
+/// the runs together account for every row exactly once.
 fn verify_int_span_index(label: &str, index: &KaniIntSpanIndex, keys: &[i32]) {
     assert_eq!(
         index.offsets.len(),
@@ -599,6 +609,415 @@ fn build_indexes(tables: &KaniDumpedTables) -> KaniSnapshotIndexes {
     indexes
 }
 
+// --- fetched rows -> FST rows (checked narrowing) ---
+
+/// Narrow a bounded `i32` column to `u8`, panicking with the column
+/// name if the source data ever outgrows the FST format.
+fn narrow_u8(value: i32, table: &str, column: &str) -> u8 {
+    u8::try_from(value)
+        .unwrap_or_else(|_| panic!("{table}.{column} value {value} does not fit u8"))
+}
+
+fn fst_entry_row(row: Entry) -> KaniFstEntryRow {
+    KaniFstEntryRow {
+        seq: row.seq,
+        root_p: row.root_p,
+        n_kanji: narrow_u8(row.n_kanji, "entry", "n_kanji"),
+        n_kana: narrow_u8(row.n_kana, "entry", "n_kana"),
+        primary_nokanji: row.primary_nokanji,
+    }
+}
+
+fn fst_kanji_text_row(row: KaniKanjiTextRow, ctid: u32) -> KaniFstKanjiTextRow {
+    KaniFstKanjiTextRow {
+        id: row.id,
+        seq: row.seq,
+        text: row.text,
+        ord: narrow_u8(row.ord, "kanji_text", "ord"),
+        common: row.common.map(|value| narrow_u8(value, "kanji_text", "common")),
+        common_tags: row.common_tags,
+        conjugate_p: row.conjugate_p,
+        nokanji: row.nokanji,
+        best_kana: row.best_kana,
+        ctid,
+    }
+}
+
+fn fst_kana_text_row(row: KaniKanaTextRow, ctid: u32) -> KaniFstKanaTextRow {
+    KaniFstKanaTextRow {
+        id: row.id,
+        seq: row.seq,
+        text: row.text,
+        ord: narrow_u8(row.ord, "kana_text", "ord"),
+        common: row.common.map(|value| narrow_u8(value, "kana_text", "common")),
+        common_tags: row.common_tags,
+        conjugate_p: row.conjugate_p,
+        nokanji: row.nokanji,
+        best_kanji: row.best_kanji,
+        ctid,
+    }
+}
+
+/// Build the surface-prefix FST: one `fst::Set` over every distinct
+/// surface text in both fetched tables, real and synthetic. Verifies
+/// every fetched row text is a member.
+fn build_surface_prefix_fst(kanji_rows: &[KaniKanjiTextRow], kana_rows: &[KaniKanaTextRow]) -> Vec<u8> {
+    let started = Instant::now();
+    let distinct: BTreeSet<&str> = kanji_rows
+        .iter()
+        .map(|row| row.text.as_str())
+        .chain(kana_rows.iter().map(|row| row.text.as_str()))
+        .collect();
+    let bytes = kani_build_surface_prefix_fst(distinct.iter().copied());
+    let set = fst::Set::new(bytes.as_slice()).expect("just-built surface-prefix fst reopens");
+    assert_eq!(set.len(), distinct.len(), "surface-prefix fst key count");
+    for row in kanji_rows {
+        assert!(set.contains(row.text.as_bytes()), "surface-prefix fst misses kanji text {:?}", row.text);
+    }
+    for row in kana_rows {
+        assert!(set.contains(row.text.as_bytes()), "surface-prefix fst misses kana text {:?}", row.text);
+    }
+    println!(
+        "surface-prefix fst: {} distinct surface texts ({} bytes) in {:.1}s",
+        group_digits(set.len() as usize),
+        group_digits(bytes.len()),
+        started.elapsed().as_secs_f64(),
+    );
+    bytes
+}
+
+/// Split the fetched `kanji_text` table: real rows narrowed and
+/// tagged with their physical position, synthetic rows (seq in
+/// `synthetic_seqs`) built into a [`KaniFstSurfaceTable`] with ids
+/// renumbered from real max + 1. Row index in the fetched vector =
+/// ctid.
+fn split_kanji_surface(
+    rows: Vec<KaniKanjiTextRow>,
+    synthetic_seqs: &HashSet<i32>,
+) -> (Vec<KaniFstKanjiTextRow>, KaniFstSurfaceTable) {
+    let started = Instant::now();
+    let mut real_max_id: i32 = 0;
+    let inputs: Vec<KaniFstSurfaceRowInput<'_>> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| synthetic_seqs.contains(&row.seq))
+        .map(|(ctid, row)| KaniFstSurfaceRowInput {
+            seq: row.seq,
+            text: &row.text,
+            ord: row.ord,
+            conjugate_p: row.conjugate_p,
+            common: row.common,
+            common_tags: &row.common_tags,
+            nokanji: row.nokanji,
+            best_paired: row.best_kana.as_deref(),
+            ctid: ctid as u32,
+        })
+        .collect();
+    for row in &rows {
+        if !synthetic_seqs.contains(&row.seq) {
+            real_max_id = real_max_id.max(row.id);
+        }
+    }
+    let surface = KaniFstSurfaceTable::build(&inputs, real_max_id + 1, "kanji_text");
+    let synthetic_count = inputs.len();
+    drop(inputs);
+    let real: Vec<KaniFstKanjiTextRow> = rows
+        .into_iter()
+        .enumerate()
+        .filter(|(_, row)| !synthetic_seqs.contains(&row.seq))
+        .map(|(ctid, row)| fst_kanji_text_row(row, ctid as u32))
+        .collect();
+    println!(
+        "kanji_text surface split: {} real / {} synthetic rows ({} distinct texts, {} overrides, \
+         fst {} bytes) in {:.1}s",
+        group_digits(real.len()),
+        group_digits(synthetic_count),
+        group_digits(surface.texts.text_count as usize),
+        group_digits(surface.overrides.len()),
+        group_digits(surface.fst_bytes.len()),
+        started.elapsed().as_secs_f64(),
+    );
+    (real, surface)
+}
+
+/// Kana twin of [`split_kanji_surface`] (`best_paired` = `best_kanji`).
+fn split_kana_surface(
+    rows: Vec<KaniKanaTextRow>,
+    synthetic_seqs: &HashSet<i32>,
+) -> (Vec<KaniFstKanaTextRow>, KaniFstSurfaceTable) {
+    let started = Instant::now();
+    let mut real_max_id: i32 = 0;
+    let inputs: Vec<KaniFstSurfaceRowInput<'_>> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| synthetic_seqs.contains(&row.seq))
+        .map(|(ctid, row)| KaniFstSurfaceRowInput {
+            seq: row.seq,
+            text: &row.text,
+            ord: row.ord,
+            conjugate_p: row.conjugate_p,
+            common: row.common,
+            common_tags: &row.common_tags,
+            nokanji: row.nokanji,
+            best_paired: row.best_kanji.as_deref(),
+            ctid: ctid as u32,
+        })
+        .collect();
+    for row in &rows {
+        if !synthetic_seqs.contains(&row.seq) {
+            real_max_id = real_max_id.max(row.id);
+        }
+    }
+    let surface = KaniFstSurfaceTable::build(&inputs, real_max_id + 1, "kana_text");
+    let synthetic_count = inputs.len();
+    drop(inputs);
+    let real: Vec<KaniFstKanaTextRow> = rows
+        .into_iter()
+        .enumerate()
+        .filter(|(_, row)| !synthetic_seqs.contains(&row.seq))
+        .map(|(ctid, row)| fst_kana_text_row(row, ctid as u32))
+        .collect();
+    println!(
+        "kana_text surface split: {} real / {} synthetic rows ({} distinct texts, {} overrides, \
+         fst {} bytes) in {:.1}s",
+        group_digits(real.len()),
+        group_digits(synthetic_count),
+        group_digits(surface.texts.text_count as usize),
+        group_digits(surface.overrides.len()),
+        group_digits(surface.fst_bytes.len()),
+        started.elapsed().as_secs_f64(),
+    );
+    (real, surface)
+}
+
+/// Reshape `conjugation` / `conj_prop` / `conj_source_reading` into
+/// the FST flat form:
+///   - one [`KaniFstFlatConjRow`] per conjugation, ctid order,
+///     props bit-packed inline (multi-prop rows escape to the
+///     extra-props table),
+///   - source readings not stored: per row,
+///     [`regenerate_row_sources_from_readings`] is checked against the
+///     stored pairs as a set; errata rows it cannot reproduce keep
+///     their pairs verbatim in the overrides table.
+fn build_fst_flat_conjugations(
+    conjugations: &[Conjugation],
+    conj_props: &[ConjProp],
+    conj_source_readings: &[ConjSourceReading],
+    kanji_texts: &[KaniKanjiTextRow],
+    kana_texts: &[KaniKanaTextRow],
+) -> (
+    Vec<KaniFstFlatConjRow>,
+    KaniFstExtraPropsTable,
+    KaniFstCsrOverridesTable,
+) {
+    let started = Instant::now();
+
+    // Per-base-entry conjugatable readings (kanji rows first, then
+    // kana, each in table order) and the full reading-text set (the
+    // get-all-readings membership set the regeneration filter uses).
+    let mut readings_by_seq: HashMap<i32, Vec<KaniConjBaseReading>> = HashMap::new();
+    let mut all_texts_by_seq: HashMap<i32, HashSet<String>> = HashMap::new();
+    for row in kanji_texts {
+        all_texts_by_seq.entry(row.seq).or_default().insert(row.text.clone());
+        if row.conjugate_p {
+            readings_by_seq
+                .entry(row.seq)
+                .or_default()
+                .push((row.text.clone(), row.ord, 1));
+        }
+    }
+    for row in kana_texts {
+        all_texts_by_seq.entry(row.seq).or_default().insert(row.text.clone());
+        if row.conjugate_p {
+            readings_by_seq
+                .entry(row.seq)
+                .or_default()
+                .push((row.text.clone(), row.ord, 0));
+        }
+    }
+    let empty_readings: Vec<KaniConjBaseReading> = Vec::new();
+    let empty_texts: HashSet<String> = HashSet::new();
+
+    // props per conj_id in conj_prop-id order (production scan order —
+    // the order the packed props must replay).
+    let mut props_by_id: HashMap<i32, Vec<&ConjProp>> = HashMap::new();
+    for prop in conj_props {
+        props_by_id.entry(prop.conj_id).or_default().push(prop);
+    }
+    for props in props_by_id.values_mut() {
+        props.sort_by_key(|prop| prop.id);
+    }
+
+    // stored sources per conj_id in conj_source_reading-id order.
+    let mut sources_by_id: HashMap<i32, Vec<&ConjSourceReading>> = HashMap::new();
+    for source in conj_source_readings {
+        sources_by_id.entry(source.conj_id).or_default().push(source);
+    }
+    for sources in sources_by_id.values_mut() {
+        sources.sort_by_key(|source| source.id);
+    }
+
+    let mut flat: Vec<KaniFstFlatConjRow> = Vec::with_capacity(conjugations.len());
+    // BTreeMaps give the ascending conj_id layout the archived tables'
+    // binary searches require.
+    let mut extra_props: BTreeMap<i32, Vec<u32>> = BTreeMap::new();
+    let mut overrides: BTreeMap<i32, Vec<(String, String)>> = BTreeMap::new();
+    for conj in conjugations {
+        let props: Vec<ConjProp> = props_by_id
+            .get(&conj.id)
+            .map(|props| props.iter().map(|prop| (*prop).clone()).collect())
+            .unwrap_or_default();
+        assert!(
+            !props.is_empty(),
+            "conjugation {} has no conj_prop rows — the packed format cannot represent it",
+            conj.id,
+        );
+        let packed: Vec<u32> = props
+            .iter()
+            .map(|prop| kani_pack_conj_prop(prop.conj_type, &prop.pos, prop.neg, prop.fml))
+            .collect();
+        let packed_prop = if packed.len() == 1 {
+            packed[0]
+        } else {
+            extra_props.insert(conj.id, packed);
+            KANI_CONJ_PROP_ESCAPE
+        };
+        assert_ne!(conj.seq_via, Some(0), "conjugation {} has seq_via 0 — the NULL sentinel", conj.id);
+        flat.push(KaniFstFlatConjRow {
+            conj_id: conj.id,
+            seq: conj.seq,
+            root_seq: conj.seq_from,
+            via_seq: conj.seq_via.unwrap_or(0),
+            packed_prop,
+        });
+
+        // Override decision: a secondary row conjugates its via target,
+        // a primary row its real root.
+        let conj_base = conj.seq_via.unwrap_or(conj.seq_from);
+        let readings = readings_by_seq.get(&conj_base).map_or(empty_readings.as_slice(), Vec::as_slice);
+        let all_texts = all_texts_by_seq.get(&conj_base).unwrap_or(&empty_texts);
+        let regenerated = regenerate_row_sources_from_readings(readings, all_texts, &props);
+        let stored: Vec<(String, String)> = sources_by_id
+            .get(&conj.id)
+            .map(|sources| {
+                sources
+                    .iter()
+                    .map(|source| (source.text.clone(), source.source_text.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let regenerated_set: HashSet<&(String, String)> = regenerated.iter().collect();
+        let stored_set: HashSet<&(String, String)> = stored.iter().collect();
+        if regenerated_set != stored_set {
+            overrides.insert(conj.id, stored);
+        }
+    }
+
+    let mut extra_props_table = KaniFstExtraPropsTable::default();
+    extra_props_table.offsets.push(0);
+    for (conj_id, packed) in extra_props {
+        extra_props_table.conj_ids.push(conj_id);
+        extra_props_table.packed.extend_from_slice(&packed);
+        extra_props_table.offsets.push(extra_props_table.packed.len() as u32);
+    }
+
+    let mut overrides_table = KaniFstCsrOverridesTable::default();
+    overrides_table.offsets.push(0);
+    for (conj_id, pairs) in overrides {
+        overrides_table.conj_ids.push(conj_id);
+        for (text, source_text) in pairs {
+            overrides_table.pairs.push(KaniFstCsrOverridePairRow { text, source_text });
+        }
+        overrides_table.offsets.push(overrides_table.pairs.len() as u32);
+    }
+
+    println!(
+        "flat conjugation reshape: {} rows ({} multi-prop escapes), {} source-reading override \
+         conjugations ({} pairs) in {:.1}s",
+        group_digits(flat.len()),
+        group_digits(extra_props_table.conj_ids.len()),
+        group_digits(overrides_table.conj_ids.len()),
+        group_digits(overrides_table.pairs.len()),
+        started.elapsed().as_secs_f64(),
+    );
+    (flat, extra_props_table, overrides_table)
+}
+
+fn fst_sense_row(row: Sense) -> KaniFstSenseRow {
+    KaniFstSenseRow {
+        id: row.id,
+        seq: row.seq,
+        ord: narrow_u8(row.ord, "sense", "ord"),
+    }
+}
+
+fn fst_gloss_row(row: Gloss) -> KaniFstGlossRow {
+    KaniFstGlossRow {
+        sense_id: row.sense_id,
+        text: row.text,
+        ord: narrow_u8(row.ord, "gloss", "ord"),
+    }
+}
+
+fn fst_sense_prop_row(row: SenseProp) -> KaniFstSensePropRow {
+    KaniFstSensePropRow {
+        tag: row.tag,
+        sense_id: row.sense_id,
+        text: row.text,
+        ord: narrow_u8(row.ord, "sense_prop", "ord"),
+        seq: row.seq,
+    }
+}
+
+fn fst_restricted_reading_row(row: RestrictedReadings) -> KaniFstRestrictedReadingRow {
+    KaniFstRestrictedReadingRow {
+        seq: row.seq,
+        reading: row.reading,
+        text: row.text,
+    }
+}
+
+fn fst_kanji_row(row: Kanji) -> KaniFstKanjiRow {
+    KaniFstKanjiRow {
+        id: row.id,
+        text: row.text,
+        radical_c: narrow_u8(row.radical_c, "kanji", "radical_c"),
+        radical_n: narrow_u8(row.radical_n, "kanji", "radical_n"),
+        grade: row.grade.map(|value| narrow_u8(value, "kanji", "grade")),
+        strokes: narrow_u8(row.strokes, "kanji", "strokes"),
+        freq: row.freq,
+        stat_common: row.stat_common,
+        stat_irregular: row.stat_irregular,
+    }
+}
+
+fn fst_reading_row(row: Reading) -> KaniFstReadingRow {
+    KaniFstReadingRow {
+        id: row.id,
+        kanji_id: row.kanji_id,
+        reading_type: row.reading_type,
+        text: row.text,
+        suffixp: row.suffixp,
+        prefixp: row.prefixp,
+        stat_common: row.stat_common,
+    }
+}
+
+fn fst_okurigana_row(row: Okurigana) -> KaniFstOkuriganaRow {
+    KaniFstOkuriganaRow {
+        reading_id: row.reading_id,
+        text: row.text,
+    }
+}
+
+fn fst_meaning_row(row: Meaning) -> KaniFstMeaningRow {
+    KaniFstMeaningRow {
+        id: row.id,
+        kanji_id: row.kanji_id,
+        text: row.text,
+    }
+}
+
 /// Database name component of a Postgres URL — the last path segment,
 /// query string stripped. Credentials and host stay out of the archive.
 fn db_name_of(url: &str) -> String {
@@ -675,6 +1094,196 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     pool.close().await;
 
+    let source_db_name = db_name_of(&db_url);
+    let dumped_at_unix_seconds = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+
+    if args.format == DumpFormat::Fst {
+        let (flat_conjugations, flat_conj_extra_props, csr_overrides) =
+            build_fst_flat_conjugations(
+                &conjugations,
+                &conj_props,
+                &conj_source_readings,
+                &kanji_texts,
+                &kana_texts,
+            );
+        // A surface row is synthetic — dropped from the row vectors,
+        // served from the surface tables — iff its seq is a
+        // conjugation target AND has no sense rows. A handful of
+        // JMdict entries are BOTH real (with senses, hit by the
+        // sense/root-gated lookups) and conjugation targets (e.g. あり
+        // 2150170); those stay materialized.
+        let seqs_with_senses: HashSet<i32> = senses.iter().map(|sense| sense.seq).collect();
+        let synthetic_seqs: HashSet<i32> = conjugations
+            .iter()
+            .map(|conj| conj.seq)
+            .filter(|seq| !seqs_with_senses.contains(seq))
+            .collect();
+        println!(
+            "synthetic classification: {} conjugation-target seqs without senses",
+            group_digits(synthetic_seqs.len()),
+        );
+        let kanji_fetched = kanji_texts.len();
+        let kana_fetched = kana_texts.len();
+        let surface_prefix_fst_bytes = build_surface_prefix_fst(&kanji_texts, &kana_texts);
+        let (real_kanji_texts, kanji_surface) = split_kanji_surface(kanji_texts, &synthetic_seqs);
+        let (real_kana_texts, kana_surface) = split_kana_surface(kana_texts, &synthetic_seqs);
+        assert_eq!(
+            real_kanji_texts.len() + kanji_surface.derivs.len(),
+            kanji_fetched,
+            "kanji_text: real + synthetic row counts diverge from the fetched table",
+        );
+        assert_eq!(
+            real_kana_texts.len() + kana_surface.derivs.len(),
+            kana_fetched,
+            "kana_text: real + synthetic row counts diverge from the fetched table",
+        );
+        let convert_started = Instant::now();
+        let mut snapshot = KaniFstSnapshot {
+            meta: KaniFstSnapshotMeta {
+                format_version: KANI_FST_FORMAT_VERSION,
+                source_db_name,
+                dumped_at_unix_seconds,
+            },
+            entries: entries.into_iter().map(fst_entry_row).collect(),
+            kanji_texts: real_kanji_texts,
+            kana_texts: real_kana_texts,
+            kana_surface,
+            kanji_surface,
+            surface_prefix_fst_bytes,
+            flat_conjugations,
+            flat_conj_extra_props,
+            csr_overrides,
+            senses: senses.into_iter().map(fst_sense_row).collect(),
+            glosses: glosses.into_iter().map(fst_gloss_row).collect(),
+            sense_props: sense_props.into_iter().map(fst_sense_prop_row).collect(),
+            restricted_readings: restricted_readings
+                .into_iter()
+                .map(fst_restricted_reading_row)
+                .collect(),
+            kanji: kanji.into_iter().map(fst_kanji_row).collect(),
+            readings: readings.into_iter().map(fst_reading_row).collect(),
+            okurigana: okurigana.into_iter().map(fst_okurigana_row).collect(),
+            meanings: meanings.into_iter().map(fst_meaning_row).collect(),
+            indexes: KaniFstIndexes::default(),
+        };
+        println!(
+            "converted rows to FST structs in {:.1}s",
+            convert_started.elapsed().as_secs_f64(),
+        );
+
+        let index_started = Instant::now();
+        snapshot.build_indexes();
+        println!(
+            "built lookup indexes in {:.1}s",
+            index_started.elapsed().as_secs_f64(),
+        );
+
+        let serialize_started = Instant::now();
+        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&snapshot)?;
+        println!(
+            "serialized: {} bytes in {:.1}s",
+            group_digits(bytes.len()),
+            serialize_started.elapsed().as_secs_f64(),
+        );
+
+        // Structural validation of the buffer we are about to write,
+        // plus a per-table row-count cross-check.
+        let validate_started = Instant::now();
+        let archived = rkyv::access::<ArchivedKaniFstSnapshot, rkyv::rancor::Error>(&bytes)?;
+        assert_eq!(
+            snapshot.flat_conjugations.len(),
+            conjugations.len(),
+            "flat_conjugation row count diverges from the fetched conjugation table",
+        );
+        let count_checks: [(&str, usize, usize); 19] = [
+            ("entry", snapshot.entries.len(), archived.entries.len()),
+            ("kanji_text", snapshot.kanji_texts.len(), archived.kanji_texts.len()),
+            ("kana_text", snapshot.kana_texts.len(), archived.kana_texts.len()),
+            (
+                "kanji_surface_derivs",
+                snapshot.kanji_surface.derivs.len(),
+                archived.kanji_surface.derivs.len(),
+            ),
+            (
+                "kana_surface_derivs",
+                snapshot.kana_surface.derivs.len(),
+                archived.kana_surface.derivs.len(),
+            ),
+            (
+                "kanji_surface_overrides",
+                snapshot.kanji_surface.overrides.len(),
+                archived.kanji_surface.overrides.len(),
+            ),
+            (
+                "kana_surface_overrides",
+                snapshot.kana_surface.overrides.len(),
+                archived.kana_surface.overrides.len(),
+            ),
+            (
+                "flat_conjugation",
+                snapshot.flat_conjugations.len(),
+                archived.flat_conjugations.len(),
+            ),
+            (
+                "flat_conj_extra_props",
+                snapshot.flat_conj_extra_props.packed.len(),
+                archived.flat_conj_extra_props.packed.len(),
+            ),
+            (
+                "csr_override_pairs",
+                snapshot.csr_overrides.pairs.len(),
+                archived.csr_overrides.pairs.len(),
+            ),
+            ("sense", snapshot.senses.len(), archived.senses.len()),
+            ("gloss", snapshot.glosses.len(), archived.glosses.len()),
+            ("sense_prop", snapshot.sense_props.len(), archived.sense_props.len()),
+            (
+                "restricted_readings",
+                snapshot.restricted_readings.len(),
+                archived.restricted_readings.len(),
+            ),
+            ("kanji", snapshot.kanji.len(), archived.kanji.len()),
+            ("reading", snapshot.readings.len(), archived.readings.len()),
+            ("okurigana", snapshot.okurigana.len(), archived.okurigana.len()),
+            ("meaning", snapshot.meanings.len(), archived.meanings.len()),
+            (
+                "surface_prefix_fst_bytes",
+                snapshot.surface_prefix_fst_bytes.len(),
+                archived.surface_prefix_fst_bytes.len(),
+            ),
+        ];
+        let mut total_rows = 0usize;
+        for (table_name, source_count, archived_count) in count_checks {
+            assert_eq!(
+                source_count, archived_count,
+                "{table_name}: archived row count diverges from fetched rows",
+            );
+            total_rows += source_count;
+        }
+        println!(
+            "validated: {} rows across {} tables in {:.1}s",
+            group_digits(total_rows),
+            count_checks.len(),
+            validate_started.elapsed().as_secs_f64(),
+        );
+
+        {
+            use std::io::Write;
+            let mut out_file = std::fs::File::create(&args.out)?;
+            out_file.write_all(&kani_fst_header())?;
+            out_file.write_all(bytes.as_slice())?;
+        }
+        println!(
+            "wrote {} ({} bytes incl. header, FST format v{}, source {}) — total {:.1}s",
+            args.out.display(),
+            group_digits(kani_fst_header().len() + bytes.len()),
+            snapshot.meta.format_version,
+            snapshot.meta.source_db_name,
+            total_started.elapsed().as_secs_f64(),
+        );
+        return Ok(());
+    }
+
     let tables = KaniDumpedTables {
         entries,
         kanji_texts,
@@ -696,8 +1305,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let snapshot = KaniSnapshot {
         meta: KaniSnapshotMeta {
             format_version: KANI_SNAPSHOT_FORMAT_VERSION,
-            source_db_name: db_name_of(&db_url),
-            dumped_at_unix_seconds: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+            source_db_name,
+            dumped_at_unix_seconds,
         },
         entries: tables.entries,
         kanji_texts: tables.kanji_texts,

@@ -1,7 +1,7 @@
 //! Rust-only sidecar: the backend-agnostic dictionary-store contract.
 //! [`KaniBackend`] declares one method per runtime lookup the crate
 //! performs — the surface [`KaniPostgresBackend`] serves with SQL and
-//! [`KaniRkyvBackend`](crate::conn::kani_rkyv_backend::KaniRkyvBackend)
+//! [`KaniRkyvBackend`](crate::conn::rkyv::KaniRkyvBackend)
 //! serves from a memory-mapped snapshot. [`KaniStore`] is the
 //! runtime-selected wrapper held by
 //! [`KaniranContext::store`](crate::conn::kani_context::KaniranContext::store):
@@ -17,7 +17,9 @@
 #[cfg(feature = "postgres")]
 use crate::conn::kani_postgres_backend::KaniPostgresBackend;
 #[cfg(feature = "rkyv")]
-use crate::conn::kani_rkyv_backend::KaniRkyvBackend;
+use crate::conn::fst::KaniFstBackend;
+#[cfg(feature = "rkyv")]
+use crate::conn::rkyv::KaniRkyvBackend;
 use crate::dict::dao::{ConjProp, Conjugation, Entry, KanaText, KanjiText};
 use crate::kanji::dao::{Kanji, Meaning, Reading};
 use std::borrow::Cow;
@@ -136,6 +138,16 @@ pub trait KaniBackend {
         &self,
         texts: &[String],
     ) -> Result<Vec<KanjiText>, crate::conn::KaniDbError>;
+
+    /// Rust-only prefix walk for `find-substring-words` (no upstream
+    /// counterpart): append the byte lengths (ascending) of every
+    /// dictionary surface text that is a prefix of `suffix`. Returns
+    /// `false` when the backend carries no surface-prefix FST; callers
+    /// then fall back to probing each substring individually.
+    fn kani_surface_prefix_lens(&self, suffix: &str, out: &mut Vec<u32>) -> bool {
+        let _ = (suffix, out);
+        false
+    }
 
     /// `find-words-seqs` kanji arm (`dict.lisp:532`).
     fn kanji_texts_by_text_any_and_seq_any(
@@ -448,6 +460,10 @@ pub enum KaniStore {
     Postgres(KaniPostgresBackend),
     #[cfg(feature = "rkyv")]
     Rkyv(KaniRkyvBackend),
+    /// FST-archive sibling of `Rkyv` — selected when the
+    /// `memory://` file carries the `KANIFST` header.
+    #[cfg(feature = "rkyv")]
+    Fst(KaniFstBackend),
 }
 
 /// Delegation only — every method matches the variant and forwards.
@@ -458,6 +474,8 @@ macro_rules! kani_store_delegate {
             KaniStore::Postgres($backend) => $call,
             #[cfg(feature = "rkyv")]
             KaniStore::Rkyv($backend) => $call,
+            #[cfg(feature = "rkyv")]
+            KaniStore::Fst($backend) => $call,
         }
     };
 }
@@ -570,6 +588,10 @@ impl KaniBackend for KaniStore {
         texts: &[String],
     ) -> Result<Vec<KanjiText>, crate::conn::KaniDbError> {
         kani_store_delegate!(self, backend => backend.kanji_texts_by_text_any(texts))
+    }
+
+    fn kani_surface_prefix_lens(&self, suffix: &str, out: &mut Vec<u32>) -> bool {
+        kani_store_delegate!(self, backend => backend.kani_surface_prefix_lens(suffix, out))
     }
 
     fn kanji_texts_by_text_any_and_seq_any(
