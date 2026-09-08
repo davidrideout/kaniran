@@ -21,6 +21,9 @@ pub enum ApiError {
     /// The request was malformed (empty text, unknown format, …) → 400.
     #[error("{0}")]
     BadRequest(String),
+    /// `text` exceeds the configured `KANIRAN_MAX_TEXT_BYTES` → 413.
+    #[error("{0}")]
+    PayloadTooLarge(String),
     /// The segmentation pipeline returned an error → 500.
     #[error("segmentation failed: {0}")]
     Render(String),
@@ -33,6 +36,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
             ApiError::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
+            ApiError::PayloadTooLarge(message) => (StatusCode::PAYLOAD_TOO_LARGE, message),
             ApiError::Render(message) | ApiError::Internal(message) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, message)
             }

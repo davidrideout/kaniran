@@ -23,7 +23,8 @@ use crate::AppState;
 #[derive(Debug, Deserialize, ToSchema, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct SegmentParams {
-    /// The Japanese text to segment/romanize.
+    /// The Japanese text to segment/romanize. Longer than the server's
+    /// `KANIRAN_MAX_TEXT_BYTES` (default 16 KiB of UTF-8) → `413`.
     #[schema(example = "一覧は最高だぞ")]
     #[param(example = "一覧は最高だぞ")]
     pub text: String,
@@ -80,6 +81,7 @@ pub async fn health() -> &'static str {
     responses(
         (status = 200, description = "Rendered segmentation: JSON for v1/v2, plain text for romanize/romanize-info"),
         (status = 400, description = "Empty text or unknown format", body = ErrorBody),
+        (status = 413, description = "Text longer than KANIRAN_MAX_TEXT_BYTES", body = ErrorBody),
     )
 )]
 pub async fn segment_get(
@@ -98,6 +100,7 @@ pub async fn segment_get(
     responses(
         (status = 200, description = "Rendered segmentation: JSON for v1/v2, plain text for romanize/romanize-info"),
         (status = 400, description = "Empty text or unknown format", body = ErrorBody),
+        (status = 413, description = "Text longer than KANIRAN_MAX_TEXT_BYTES", body = ErrorBody),
         (status = 422, description = "Malformed JSON body"),
     )
 )]
@@ -114,6 +117,7 @@ async fn run_segment(state: AppState, params: SegmentParams) -> Result<Response,
     if params.text.trim().is_empty() {
         return Err(ApiError::BadRequest("`text` must not be empty".to_owned()));
     }
+    check_text_size(&params.text, state.max_text_bytes)?;
     let format = parse_format(params.format.as_deref())?;
     let limit = params.limit.unwrap_or(state.default_limit);
     let options = V2Options {
@@ -160,6 +164,18 @@ fn parse_format(raw: Option<&str>) -> Result<Format, ApiError> {
     }
 }
 
+/// Reject `text` longer than `max_bytes` (UTF-8 length) with a `413`
+/// naming both sizes.
+fn check_text_size(text: &str, max_bytes: usize) -> Result<(), ApiError> {
+    if text.len() > max_bytes {
+        return Err(ApiError::PayloadTooLarge(format!(
+            "`text` is {} bytes; the server accepts at most {max_bytes} (KANIRAN_MAX_TEXT_BYTES)",
+            text.len()
+        )));
+    }
+    Ok(())
+}
+
 /// Whether a format renders JSON (vs. plain text), used to set the
 /// response content type.
 fn is_json(format: Format) -> bool {
@@ -189,6 +205,16 @@ mod tests {
         assert!(matches!(
             parse_format(Some("v2-minimal")),
             Err(ApiError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn text_size_limit_counts_utf8_bytes() {
+        // 一覧は最高だぞ is 7 characters, 21 bytes of UTF-8.
+        assert!(check_text_size("一覧は最高だぞ", 21).is_ok());
+        assert!(matches!(
+            check_text_size("一覧は最高だぞ", 20),
+            Err(ApiError::PayloadTooLarge(_))
         ));
     }
 

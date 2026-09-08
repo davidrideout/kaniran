@@ -18,6 +18,7 @@ DATABASE_URL=memory:///abs/path/to/snapshot.rkyv ./kaniran-server
 | `KANIRAN_HTTP_PORT` | `3000` | Bind port |
 | `KANIRAN_DEFAULT_LIMIT` | `5` | Beam width when a request omits `limit` |
 | `KANIRAN_LOG` | `info` | `tracing` filter when `RUST_LOG` is unset |
+| `KANIRAN_MAX_TEXT_BYTES` | `16384` | Largest `text` accepted, in UTF-8 bytes (16 KiB ≈ 5,400 Japanese characters); longer → `413`. Pipeline heap grows with input length, about 4 KB per input byte for `v1` at beam width 5, so this bounds per-request memory |
 
 ## Endpoints
 
@@ -50,7 +51,7 @@ curl -X POST http://127.0.0.1:3000/segment \
 
 | Parameter | Type | Default | Meaning |
 |---|---|---|---|
-| `text` | string | *(required)* | Japanese text to process. Empty/whitespace → `400` |
+| `text` | string | *(required)* | Japanese text to process. Empty/whitespace → `400`; longer than `KANIRAN_MAX_TEXT_BYTES` → `413` |
 | `format` | string | `v2` | One of `romanize`, `romanize-info`, `v1`, `v2`; aliases `romaji`, `info`, `full`. Unknown → `400` |
 | `limit` | integer | server default (`5`) | Segmentation beam width; affects the JSON formats only |
 | `include_paths` | boolean | `false` | Add the `paths` array (every kept reading) to `v2` |

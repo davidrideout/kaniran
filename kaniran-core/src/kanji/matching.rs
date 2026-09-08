@@ -15,6 +15,11 @@ use crate::conn::kani_context::KaniranContext;
 /// covers the same span. For each non-kanji rmap position the next
 /// `reading` character must match exactly. The best-scoring match
 /// is returned; ties resolve to the largest `end`.
+///
+/// The recursion is memoized on (rmap position, reading offset):
+/// a sub-result depends on nothing else, so the returned match is
+/// the one upstream computes, in polynomial rather than exponential
+/// time (13 kanji over 28 kana is 17 million paths uncached).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MatchItem {
     Char(char),
@@ -29,12 +34,37 @@ pub enum MatchResult {
 
 pub fn match_readings_star(rmap: &[RmapEntry], reading: &str) -> MatchResult {
     let chars: Vec<char> = reading.chars().collect();
-    inner(rmap, &chars, 0)
+    let mut memo: Vec<Option<MatchResult>> = vec![None; (rmap.len() + 1) * (chars.len() + 1)];
+    inner(rmap, &chars, 0, 0, &mut memo)
 }
 
-fn inner(rmap: &[RmapEntry], reading: &[char], start: usize) -> MatchResult {
+/// Memo wrapper around [`inner_step`]: one slot per (rmap position,
+/// reading offset) pair.
+fn inner(
+    rmap: &[RmapEntry],
+    reading: &[char],
+    index: usize,
+    start: usize,
+    memo: &mut Vec<Option<MatchResult>>,
+) -> MatchResult {
+    let key = index * (reading.len() + 1) + start;
+    if let Some(cached) = &memo[key] {
+        return cached.clone();
+    }
+    let result = inner_step(rmap, reading, index, start, memo);
+    memo[key] = Some(result.clone());
+    result
+}
+
+fn inner_step(
+    rmap: &[RmapEntry],
+    reading: &[char],
+    index: usize,
+    start: usize,
+    memo: &mut Vec<Option<MatchResult>>,
+) -> MatchResult {
     // kanji.lisp:242-246 (unless rmap ...)
-    if rmap.is_empty() {
+    if index >= rmap.len() {
         return if start >= reading.len() {
             MatchResult::Some {
                 items: Vec::new(),
@@ -49,12 +79,12 @@ fn inner(rmap: &[RmapEntry], reading: &[char], start: usize) -> MatchResult {
         return MatchResult::None;
     }
 
-    match &rmap[0] {
+    match &rmap[index] {
         // kanji.lisp:252-266 ((listp item) ...)
         RmapEntry::Readings(item) => {
             let mut matches: Vec<(Vec<MatchItem>, i64)> = Vec::new();
             for end in (start + 1)..=reading.len() {
-                let result = inner(&rmap[1..], reading, end);
+                let result = inner(rmap, reading, index + 1, end, memo);
                 let (rest_items, rest_score) = match result {
                     MatchResult::None => continue,
                     MatchResult::Some { items, score } => (items, score),
@@ -102,7 +132,7 @@ fn inner(rmap: &[RmapEntry], reading: &[char], start: usize) -> MatchResult {
         // kanji.lisp:267-271 ((t (if (eql item (char reading start)) ...)))
         RmapEntry::NonKanji(c) => {
             if *c == reading[start] {
-                match inner(&rmap[1..], reading, start + 1) {
+                match inner(rmap, reading, index + 1, start + 1, memo) {
                     MatchResult::None => MatchResult::None,
                     MatchResult::Some { items, score } => {
                         let mut combined: Vec<MatchItem> = Vec::with_capacity(1 + items.len());

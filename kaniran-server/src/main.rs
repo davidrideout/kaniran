@@ -23,6 +23,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         ctx,
         default_limit: config.default_limit,
+        max_text_bytes: config.max_text_bytes,
     };
     let app = build_router(state);
 

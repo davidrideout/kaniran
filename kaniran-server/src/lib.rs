@@ -14,6 +14,8 @@
 //! - `KANIRAN_HTTP_PORT` — bind port (default `3000`)
 //! - `KANIRAN_DEFAULT_LIMIT` — default beam width (default `5`)
 //! - `KANIRAN_LOG` — `tracing` filter when `RUST_LOG` is unset (default `info`)
+//! - `KANIRAN_MAX_TEXT_BYTES` — largest `text` accepted, in UTF-8 bytes
+//!   (default `16384`); longer inputs get `413`
 //!
 //! # Routes
 //! - `GET /health` — liveness probe
@@ -49,6 +51,9 @@ pub struct AppState {
     pub ctx: Arc<KaniranContext>,
     /// Beam width used when a request omits `limit`.
     pub default_limit: usize,
+    /// Largest `text` accepted, in UTF-8 bytes (see
+    /// [`Config::max_text_bytes`]).
+    pub max_text_bytes: usize,
 }
 
 /// Assemble the router: routes, Swagger UI, the `tower-http`

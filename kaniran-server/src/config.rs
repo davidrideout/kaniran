@@ -35,6 +35,14 @@ pub struct Config {
     /// `tracing` filter directive used only when `RUST_LOG` is unset.
     #[envconfig(from = "KANIRAN_LOG", default = "info")]
     pub log: String,
+
+    /// Largest `text` accepted by `/segment`, in UTF-8 bytes; longer
+    /// inputs get `413`. Pipeline heap grows with input length (about
+    /// 4 KB of heap per input byte for `v1` at beam width 5, measured
+    /// 2026-09-07), so this bounds per-request memory. The default,
+    /// 16 KiB, is roughly 5,400 Japanese characters.
+    #[envconfig(from = "KANIRAN_MAX_TEXT_BYTES", default = "16384")]
+    pub max_text_bytes: usize,
 }
 
 impl Config {
