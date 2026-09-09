@@ -2,6 +2,7 @@ use crate::conn::kani_backend::KaniBackend;
 use super::kani_kanji_reading::KanjiReading;
 use crate::characters::voicing::{geminate, rendaku as voice_rendaku, unrendaku, Voicing};
 use crate::conn::kani_context::KaniranContext;
+use super::kani_reading_source::KaniReadingSource;
 use std::collections::HashSet;
 
 /// Port of `ichiran/kanji:get-readings-cache` (`kanji.lisp:201`).
@@ -138,14 +139,14 @@ pub fn get_reading_alternatives(
 /// Looks up the kun/on readings of `char` (excluding `ja_na`
 /// named-reading rows), expands each into geminate / rendaku variants,
 /// then deduplicates by reading text keeping the first occurrence.
+/// The lookup goes through a [`KaniReadingSource`] so the dumper can
+/// run it over in-memory rows; the context is the runtime source.
 pub fn get_normal_readings(
-    ctx: &KaniranContext,
+    source: &impl KaniReadingSource,
     char: char,
     rendaku: bool,
 ) -> Result<Vec<KanjiReading>, crate::conn::KaniDbError> {
-    let str: String = char.into();
-    let typeset = vec!["ja_na".to_string()];
-    let readings = get_readings_cache(ctx, &str, &typeset)?;
+    let readings = source.reading_pairs(char)?;
 
     let mut main_readings: Vec<KanjiReading> = Vec::new();
     let mut alt_readings: Vec<KanjiReading> = Vec::new();

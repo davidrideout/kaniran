@@ -12,6 +12,7 @@
 use clap::Parser;
 use futures_util::TryStreamExt;
 use kaniran_core::conn::get_ichiran_connection_env::get_ichiran_connection_env;
+use kaniran_core::conn::KaniDbError;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use kaniran_core::conn::fst::{
     kani_build_surface_prefix_fst, kani_fst_header, kani_pack_conj_prop, ArchivedKaniFstSnapshot,
@@ -27,6 +28,7 @@ use kaniran_core::conn::fst::{
     regenerate_row_sources_from_readings, KaniConjBaseReading,
 };
 use kaniran_core::conn::rkyv::snapshot::{
+    KaniFuriganaRow,
     kani_text_prefix, ArchivedKaniSnapshot, KaniIntSpanIndex, KaniKanaTextRow, KaniKanjiTextRow,
     KaniSnapshot, KaniSnapshotIndexes, KaniSnapshotMeta, KaniTextIndex, KaniUniqueKeyIndex,
     KANI_ORDINAL_ABSENT, KANI_SNAPSHOT_FORMAT_VERSION,
@@ -35,6 +37,8 @@ use kaniran_core::dict::dao::{
     ConjProp, ConjSourceReading, Conjugation, Entry, Gloss, RestrictedReadings, Sense, SenseProp,
 };
 use kaniran_core::kanji::dao::{Kanji, Meaning, Okurigana, Reading};
+use kaniran_core::kanji::kani_furigana::{kani_applicable_kana, kani_furigana_record};
+use kaniran_core::kanji::kani_reading_source::{KaniReadingSource, KANI_EXCLUDED_READING_TYPES};
 use sqlx::postgres::{PgPoolOptions, PgRow};
 use sqlx::PgPool;
 use std::path::PathBuf;
@@ -628,7 +632,134 @@ fn fst_entry_row(row: Entry) -> KaniFstEntryRow {
     }
 }
 
-fn fst_kanji_text_row(row: KaniKanjiTextRow, ctid: u32) -> KaniFstKanjiTextRow {
+/// Kanji readings from the fetched `kanji` + `reading` rows, excluded
+/// types left out, in reading-id order like the runtime query.
+struct KaniDumpReadingSource {
+    by_char: HashMap<char, Vec<(String, String)>>,
+}
+
+impl KaniDumpReadingSource {
+    fn from_rows(kanji: &[Kanji], readings: &[Reading]) -> Self {
+        let kanji_char_by_id: HashMap<i32, char> = kanji
+            .iter()
+            .filter_map(|row| row.text.chars().next().map(|c| (row.id, c)))
+            .collect();
+        let mut with_ids: HashMap<char, Vec<(i32, String, String)>> = HashMap::new();
+        for reading in readings {
+            if KANI_EXCLUDED_READING_TYPES.contains(&reading.reading_type.as_str()) {
+                continue;
+            }
+            let Some(&c) = kanji_char_by_id.get(&reading.kanji_id) else {
+                continue;
+            };
+            with_ids.entry(c).or_default().push((
+                reading.id,
+                reading.text.clone(),
+                reading.reading_type.clone(),
+            ));
+        }
+        let by_char = with_ids
+            .into_iter()
+            .map(|(c, mut pairs)| {
+                pairs.sort_by_key(|(id, _, _)| *id);
+                (c, pairs.into_iter().map(|(_, text, kind)| (text, kind)).collect())
+            })
+            .collect();
+        Self { by_char }
+    }
+}
+
+impl KaniReadingSource for KaniDumpReadingSource {
+    fn reading_pairs(&self, kanji: char) -> Result<Vec<(String, String)>, KaniDbError> {
+        Ok(self.by_char.get(&kanji).cloned().unwrap_or_default())
+    }
+}
+
+/// Align every base kanji form against each of its applicable kana (see
+/// `kaniran_core::kanji::kani_furigana`); one row per form with a
+/// non-empty record, sorted by `kanji_text_id`.
+fn compute_kanji_form_furigana(
+    kanji_texts: &[KaniKanjiTextRow],
+    kana_texts: &[KaniKanaTextRow],
+    restricted_readings: &[RestrictedReadings],
+    kanji: &[Kanji],
+    readings: &[Reading],
+    conjugated_seqs: &HashSet<i32>,
+) -> Result<Vec<KaniFuriganaRow>, KaniDbError> {
+    let started = Instant::now();
+    let source = KaniDumpReadingSource::from_rows(kanji, readings);
+
+    let mut kana_by_seq: HashMap<i32, Vec<&KaniKanaTextRow>> = HashMap::new();
+    for kana in kana_texts {
+        kana_by_seq.entry(kana.seq).or_default().push(kana);
+    }
+    for kana_rows in kana_by_seq.values_mut() {
+        kana_rows.sort_by_key(|kana| kana.ord);
+    }
+    let mut restricted_by_seq: HashMap<i32, Vec<(String, String)>> = HashMap::new();
+    for row in restricted_readings {
+        restricted_by_seq
+            .entry(row.seq)
+            .or_default()
+            .push((row.reading.clone(), row.text.clone()));
+    }
+
+    let total = kanji_texts.len();
+    let mut aligned = 0usize;
+    let mut unaligned = 0usize;
+    let mut out: Vec<KaniFuriganaRow> = Vec::new();
+    for (done, row) in kanji_texts.iter().enumerate() {
+        if conjugated_seqs.contains(&row.seq) {
+            continue;
+        }
+        let kana_pairs: Vec<(&str, bool)> = kana_by_seq
+            .get(&row.seq)
+            .map(|kana_rows| {
+                kana_rows
+                    .iter()
+                    .map(|kana| (kana.text.as_str(), kana.nokanji))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let restricted: &[(String, String)] = restricted_by_seq
+            .get(&row.seq)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let kana_list = kani_applicable_kana(&row.text, &kana_pairs, restricted);
+        if kana_list.is_empty() {
+            continue;
+        }
+        let stored = kani_furigana_record(&source, &row.text, &kana_list)?;
+        if stored.is_empty() {
+            unaligned += 1;
+        } else {
+            out.push(KaniFuriganaRow {
+                kanji_text_id: row.id,
+                record: stored,
+            });
+            aligned += 1;
+        }
+        if (done + 1).is_multiple_of(500_000) {
+            let elapsed = started.elapsed().as_secs_f64();
+            println!(
+                "  …furigana: {}/{} rows scanned, {} aligned, {elapsed:.1}s elapsed",
+                group_digits(done + 1),
+                group_digits(total),
+                group_digits(aligned),
+            );
+        }
+    }
+    println!(
+        "furigana: {} base kanji forms aligned, {} with no alignment, in {:.1}s",
+        group_digits(aligned),
+        group_digits(unaligned),
+        started.elapsed().as_secs_f64(),
+    );
+    out.sort_by_key(|row| row.kanji_text_id);
+    Ok(out)
+}
+
+fn fst_kanji_text_row(row: KaniKanjiTextRow, ctid: u32, kani_furigana: String) -> KaniFstKanjiTextRow {
     KaniFstKanjiTextRow {
         id: row.id,
         seq: row.seq,
@@ -640,6 +771,7 @@ fn fst_kanji_text_row(row: KaniKanjiTextRow, ctid: u32) -> KaniFstKanjiTextRow {
         nokanji: row.nokanji,
         best_kana: row.best_kana,
         ctid,
+        kani_furigana,
     }
 }
 
@@ -694,7 +826,12 @@ fn build_surface_prefix_fst(kanji_rows: &[KaniKanjiTextRow], kana_rows: &[KaniKa
 fn split_kanji_surface(
     rows: Vec<KaniKanjiTextRow>,
     synthetic_seqs: &HashSet<i32>,
+    kani_furigana: &[KaniFuriganaRow],
 ) -> (Vec<KaniFstKanjiTextRow>, KaniFstSurfaceTable) {
+    let furigana_by_id: HashMap<i32, &str> = kani_furigana
+        .iter()
+        .map(|row| (row.kanji_text_id, row.record.as_str()))
+        .collect();
     let started = Instant::now();
     let mut real_max_id: i32 = 0;
     let inputs: Vec<KaniFstSurfaceRowInput<'_>> = rows
@@ -725,7 +862,10 @@ fn split_kanji_surface(
         .into_iter()
         .enumerate()
         .filter(|(_, row)| !synthetic_seqs.contains(&row.seq))
-        .map(|(ctid, row)| fst_kanji_text_row(row, ctid as u32))
+        .map(|(ctid, row)| {
+            let record = furigana_by_id.get(&row.id).map(|record| record.to_string()).unwrap_or_default();
+            fst_kanji_text_row(row, ctid as u32, record)
+        })
         .collect();
     println!(
         "kanji_text surface split: {} real / {} synthetic rows ({} distinct texts, {} overrides, \
@@ -1097,6 +1237,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source_db_name = db_name_of(&db_url);
     let dumped_at_unix_seconds = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
 
+    // Furigana of every base kanji form, stored on the row for the v2
+    // serializer. Conjugated rows (seqs that are conjugation targets and
+    // carry no senses, synthetic in either format) stay empty: tokens
+    // derive theirs from the base form at request time.
+    let seqs_with_senses: HashSet<i32> = senses.iter().map(|sense| sense.seq).collect();
+    let conjugated_seqs: HashSet<i32> = conjugations
+        .iter()
+        .map(|conj| conj.seq)
+        .filter(|seq| !seqs_with_senses.contains(seq))
+        .collect();
+    let kani_furigana: Vec<KaniFuriganaRow> = compute_kanji_form_furigana(
+        &kanji_texts,
+        &kana_texts,
+        &restricted_readings,
+        &kanji,
+        &readings,
+        &conjugated_seqs,
+    )?;
+
     if args.format == DumpFormat::Fst {
         let (flat_conjugations, flat_conj_extra_props, csr_overrides) =
             build_fst_flat_conjugations(
@@ -1112,12 +1271,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // JMdict entries are BOTH real (with senses, hit by the
         // sense/root-gated lookups) and conjugation targets (e.g. あり
         // 2150170); those stay materialized.
-        let seqs_with_senses: HashSet<i32> = senses.iter().map(|sense| sense.seq).collect();
-        let synthetic_seqs: HashSet<i32> = conjugations
-            .iter()
-            .map(|conj| conj.seq)
-            .filter(|seq| !seqs_with_senses.contains(seq))
-            .collect();
+        let synthetic_seqs: HashSet<i32> = conjugated_seqs;
         println!(
             "synthetic classification: {} conjugation-target seqs without senses",
             group_digits(synthetic_seqs.len()),
@@ -1125,7 +1279,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let kanji_fetched = kanji_texts.len();
         let kana_fetched = kana_texts.len();
         let surface_prefix_fst_bytes = build_surface_prefix_fst(&kanji_texts, &kana_texts);
-        let (real_kanji_texts, kanji_surface) = split_kanji_surface(kanji_texts, &synthetic_seqs);
+        let (real_kanji_texts, kanji_surface) =
+            split_kanji_surface(kanji_texts, &synthetic_seqs, &kani_furigana);
         let (real_kana_texts, kana_surface) = split_kana_surface(kana_texts, &synthetic_seqs);
         assert_eq!(
             real_kanji_texts.len() + kanji_surface.derivs.len(),
@@ -1322,6 +1477,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         readings: tables.readings,
         okurigana: tables.okurigana,
         meanings: tables.meanings,
+        kani_furigana,
         indexes,
     };
 

@@ -1,7 +1,7 @@
 use super::kani_kanji_reading::KanjiReading;
+use super::kani_reading_source::KaniReadingSource;
 use super::readings::{get_normal_readings, ReadingTag};
 use crate::characters::constants::KANJI_REGEX;
-use crate::conn::kani_context::KaniranContext;
 
 /// Port of `ichiran/kanji:match-readings*` (`kanji.lisp:241`).
 ///
@@ -16,10 +16,11 @@ use crate::conn::kani_context::KaniranContext;
 /// `reading` character must match exactly. The best-scoring match
 /// is returned; ties resolve to the largest `end`.
 ///
-/// The recursion is memoized on (rmap position, reading offset):
-/// a sub-result depends on nothing else, so the returned match is
-/// the one upstream computes, in polynomial rather than exponential
-/// time (13 kanji over 28 kana is 17 million paths uncached).
+/// The recursion is memoized on (rmap position, reading offset): a
+/// sub-result depends on nothing else, so the returned match is the one
+/// upstream computes, in polynomial rather than exponential time. The
+/// dumper aligns every dictionary form through this; 13 kanji over 28
+/// kana is 17 million paths uncached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MatchItem {
     Char(char),
@@ -45,7 +46,7 @@ fn inner(
     reading: &[char],
     index: usize,
     start: usize,
-    memo: &mut Vec<Option<MatchResult>>,
+    memo: &mut [Option<MatchResult>],
 ) -> MatchResult {
     let key = index * (reading.len() + 1) + start;
     if let Some(cached) = &memo[key] {
@@ -61,7 +62,7 @@ fn inner_step(
     reading: &[char],
     index: usize,
     start: usize,
-    memo: &mut Vec<Option<MatchResult>>,
+    memo: &mut [Option<MatchResult>],
 ) -> MatchResult {
     // kanji.lisp:242-246 (unless rmap ...)
     if index >= rmap.len() {
@@ -167,7 +168,10 @@ pub enum RmapEntry {
     Readings(Vec<KanjiReading>),
 }
 
-pub fn make_rmap(ctx: &KaniranContext, str: &str) -> Result<Vec<RmapEntry>, crate::conn::KaniDbError> {
+pub fn make_rmap(
+    source: &impl KaniReadingSource,
+    str: &str,
+) -> Result<Vec<RmapEntry>, crate::conn::KaniDbError> {
     let chars: Vec<char> = str.chars().collect();
     let mut out: Vec<RmapEntry> = Vec::with_capacity(chars.len());
     let mut prev_kanji: Option<char> = None;
@@ -178,7 +182,7 @@ pub fn make_rmap(ctx: &KaniranContext, str: &str) -> Result<Vec<RmapEntry>, crat
                 '々' => {
                     // kanji.lisp:279-281 (eql char #\々) — propagate prev with rendaku
                     let readings = match prev_kanji {
-                        Some(prev) => get_normal_readings(ctx, prev, true)?,
+                        Some(prev) => get_normal_readings(source, prev, true)?,
                         None => Vec::new(),
                     };
                     prev_kanji = None;
@@ -224,7 +228,7 @@ pub fn make_rmap(ctx: &KaniranContext, str: &str) -> Result<Vec<RmapEntry>, crat
                     // kanji.lisp:288-289 (t (setf prev-kanji char) ...)
                     prev_kanji = Some(c);
                     let rendaku = start > 0;
-                    RmapEntry::Readings(get_normal_readings(ctx, c, rendaku)?)
+                    RmapEntry::Readings(get_normal_readings(source, c, rendaku)?)
                 }
             };
             out.push(entry);
@@ -263,11 +267,11 @@ pub enum MatchedSegment {
 }
 
 pub fn match_readings(
-    ctx: &KaniranContext,
+    source: &impl KaniReadingSource,
     str: &str,
     reading: &str,
 ) -> Result<Option<Vec<MatchedSegment>>, crate::conn::KaniDbError> {
-    let rmap = make_rmap(ctx, str)?;
+    let rmap = make_rmap(source, str)?;
     let match_result = match_readings_star(&rmap, reading);
     let items = match match_result {
         MatchResult::None => return Ok(None),

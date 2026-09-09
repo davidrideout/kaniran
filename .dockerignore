@@ -1,0 +1,16 @@
+# Keep the build context to the Rust workspace sources.
+target/
+**/target/
+corpus/
+data/
+bookkeeping/
+docs/
+init/
+.git/
+.claude/
+.idea/
+__pycache__/
+HANDOFF.md
+kaniran.toml
+*.parquet
+*.rkyv

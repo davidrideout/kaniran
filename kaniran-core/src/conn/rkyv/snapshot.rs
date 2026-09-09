@@ -22,7 +22,7 @@ use crate::kanji::dao::{Kanji, Meaning, Okurigana, Reading};
 ///
 /// v3: added [`KaniSnapshotIndexes`], so the backend maps the lookup
 /// indexes instead of rebuilding them from every row at startup.
-pub const KANI_SNAPSHOT_FORMAT_VERSION: u32 = 3;
+pub const KANI_SNAPSHOT_FORMAT_VERSION: u32 = 4;
 
 /// Slot value for a key with no row, in [`KaniUniqueKeyIndex`].
 pub const KANI_ORDINAL_ABSENT: u32 = u32::MAX;
@@ -86,6 +86,21 @@ pub struct KaniKanjiTextRow {
     pub conjugate_p: bool,
     pub nokanji: bool,
     pub best_kana: Option<String>,
+}
+
+/// The dump-time furigana record of one base `kanji_text` row (see
+/// [`crate::kanji::kani_furigana`]). A separate table rather than a row
+/// column because this format also holds 5.3 million synthetic
+/// conjugated rows, and an empty string on each of them would push the
+/// archive past rkyv's 2 GiB limit.
+///
+/// ```text
+/// KaniFuriganaRow { kanji_text_id: 50963, record: "よぞら=よ|ぞら" }
+/// ```
+#[derive(Debug, Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub struct KaniFuriganaRow {
+    pub kanji_text_id: i32,
+    pub record: String,
 }
 
 /// One `kana_text` table row — the persisted columns of
@@ -282,5 +297,8 @@ pub struct KaniSnapshot {
     pub okurigana: Vec<Okurigana>,
     /// Kanjidic English meanings (table `meaning`).
     pub meanings: Vec<Meaning>,
+    /// Furigana of the base kanji forms, sorted by `kanji_text_id` for
+    /// binary search.
+    pub kani_furigana: Vec<KaniFuriganaRow>,
     pub indexes: KaniSnapshotIndexes,
 }

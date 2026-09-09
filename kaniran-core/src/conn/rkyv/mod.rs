@@ -523,6 +523,19 @@ impl KaniBackend for KaniRkyvBackend {
             .ok_or(crate::conn::KaniDbError::RowNotFound)
     }
 
+    fn kani_kanji_form_furigana(
+        &self,
+        kanji_text_id: i32,
+    ) -> Result<Option<Cow<'static, str>>, crate::conn::KaniDbError> {
+        let rows = &self.tables().kani_furigana;
+        Ok(rows
+            .binary_search_by_key(&kanji_text_id, |row| row.kanji_text_id.to_native())
+            .ok()
+            .map(|position| rows[position].record.as_str())
+            .filter(|stored| !stored.is_empty())
+            .map(Cow::Borrowed))
+    }
+
     fn kana_text_by_id(&self, id: i32) -> Result<KanaText, crate::conn::KaniDbError> {
         let tables = self.tables();
         self.idx()

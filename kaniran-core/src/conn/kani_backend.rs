@@ -448,6 +448,16 @@ pub trait KaniBackend {
         text: &str,
         typeset: &[String],
     ) -> Result<Vec<(Cow<'static, str>, Cow<'static, str>)>, crate::conn::KaniDbError>;
+
+    /// The stored furigana record of one `kanji_text` row (see
+    /// [`crate::kanji::kani_furigana`]): one alignment per applicable
+    /// kana, `kana=reading|reading;kana=...`. `None` for an unknown id, a
+    /// synthetic conjugated row, or a form with no alignment. Rust-only;
+    /// no upstream counterpart.
+    fn kani_kanji_form_furigana(
+        &self,
+        kanji_text_id: i32,
+    ) -> Result<Option<Cow<'static, str>>, crate::conn::KaniDbError>;
 }
 
 /// Runtime dictionary store held by `ctx.store`. The default build has
@@ -894,5 +904,12 @@ impl KaniBackend for KaniStore {
         typeset: &[String],
     ) -> Result<Vec<(Cow<'static, str>, Cow<'static, str>)>, crate::conn::KaniDbError> {
         kani_store_delegate!(self, backend => backend.kanji_reading_pairs(text, typeset))
+    }
+
+    fn kani_kanji_form_furigana(
+        &self,
+        kanji_text_id: i32,
+    ) -> Result<Option<Cow<'static, str>>, crate::conn::KaniDbError> {
+        kani_store_delegate!(self, backend => backend.kani_kanji_form_furigana(kanji_text_id))
     }
 }

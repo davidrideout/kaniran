@@ -193,7 +193,15 @@ collections joined by JMdict sequence number:
   dictionary entry by id; conjugated tokens carry flat root-to-surface `steps`
   analyses with the dictionary form; compound members share a `compound`
   group id; suffix members carry a `{class, description}` grammar
-  annotation; kanji tokens carry `furigana` ruby segments.
+  annotation; kanji tokens carry `furigana` ruby segments. Furigana is a
+  lookup, not a computation: every dictionary kanji form's alignment is
+  stored in the archive at dump time, one per applicable kana, and a
+  conjugated token reuses its base form's segments with its own kana tail.
+  A counter token splits its number per numeral (`十(じゅう)八(はっ)歳(さい)`);
+  a number that fits no numeral reading, or a kanji run beside a counter,
+  becomes one grouped segment whose `text` spans several characters. A
+  token whose kanji appear in none of its entry's forms carries no
+  furigana.
 - **`entries`** — every entry referenced by any token, keyed by sequence
   number: kanji/kana forms with JMdict commonness data (`common`, `tags`) and
   headword furigana, plus structured senses — `pos`/`gloss`/`misc`/`field`/

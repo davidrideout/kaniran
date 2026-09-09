@@ -43,6 +43,22 @@ impl KaniPostgresBackend {
     }
 }
 
+/// The kanji table over the pool, excluded types left out, in reading-id
+/// order.
+impl crate::kanji::kani_reading_source::KaniReadingSource for KaniPostgresBackend {
+    fn reading_pairs(&self, kanji: char) -> Result<Vec<(String, String)>, crate::conn::KaniDbError> {
+        let typeset: Vec<String> = crate::kanji::kani_reading_source::KANI_EXCLUDED_READING_TYPES
+            .iter()
+            .map(|kind| kind.to_string())
+            .collect();
+        Ok(self
+            .kanji_reading_pairs(&kanji.to_string(), &typeset)?
+            .into_iter()
+            .map(|(reading, kind)| (reading.into_owned(), kind.into_owned()))
+            .collect())
+    }
+}
+
 impl KaniBackend for KaniPostgresBackend {
     // --- entry ---
 
@@ -249,6 +265,37 @@ impl KaniBackend for KaniPostgresBackend {
                     .await
             })
             .map_err(crate::conn::KaniDbError::from)
+    }
+
+    /// Postgres has no stored furigana; align on demand with the same
+    /// pairing and search the dumper uses, so the output matches the
+    /// archive backends.
+    fn kani_kanji_form_furigana(
+        &self,
+        kanji_text_id: i32,
+    ) -> Result<Option<Cow<'static, str>>, crate::conn::KaniDbError> {
+        use crate::kanji::kani_furigana::{kani_applicable_kana, kani_furigana_record};
+        let form = match self.kanji_text_by_id(kanji_text_id) {
+            Ok(form) => form,
+            Err(crate::conn::KaniDbError::RowNotFound) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let entry_kana = self.kana_texts_by_seq_ordered(form.seq)?;
+        let kana_pairs: Vec<(&str, bool)> = entry_kana
+            .iter()
+            .map(|kana| (kana.text.as_ref(), kana.nokanji))
+            .collect();
+        let restricted: Vec<(String, String)> = self
+            .restricted_readings_by_seq(form.seq)?
+            .into_iter()
+            .map(|(reading, text)| (reading.into_owned(), text.into_owned()))
+            .collect();
+        let kana_list = kani_applicable_kana(&form.text, &kana_pairs, &restricted);
+        if kana_list.is_empty() {
+            return Ok(None);
+        }
+        let stored = kani_furigana_record(self, &form.text, &kana_list)?;
+        Ok((!stored.is_empty()).then_some(Cow::Owned(stored)))
     }
 
     fn kana_text_by_id(&self, id: i32) -> Result<KanaText, crate::conn::KaniDbError> {

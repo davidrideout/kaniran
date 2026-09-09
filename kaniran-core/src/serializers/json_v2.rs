@@ -16,6 +16,7 @@
 //! `steps` list instead of nesting `via` chains, and fetches no senses —
 //! an analysis points at its root entry instead.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 
@@ -35,7 +36,9 @@ use crate::dict::grammar::suffix::init::get_suffix_description;
 use crate::dict::load::conj_rules::get_conj_description;
 use crate::dict::word_info::{WordInfo, WordInfoKana, WordInfoSeq};
 use crate::dict::word_info_str::reading_str_seq;
-use crate::kanji::matching::{match_readings, MatchedSegment};
+use crate::kanji::kani_furigana::{
+    kani_furigana_segments, kani_is_kanji, kani_token_furigana, KaniFuriganaSegment,
+};
 
 /// Render `input` as v2 tokens + entries JSON, shaped by `options`.
 pub(super) fn render(
@@ -508,17 +511,16 @@ impl V2Builder<'_> {
 
         let text = self.original_slice(placement.start, placement.end);
 
-        // Ruby alignment runs on the normalized word text; when the verbatim
-        // slice differs (exotic input), skip rather than emit segments that
-        // don't concatenate to `text`. Entry-less tokens (raw-character
-        // fallback paths) skip too — with no dictionary reading, the aligner
-        // would only "match" the kanji against itself as an irregular.
-        let furigana =
-            if self.include_furigana && entry.is_some() && text == word_info.text {
-                self.align_furigana(&word_info.text, &reading)?
-            } else {
-                Vec::new()
-            };
+        // Furigana is derived from the normalized word text; when the
+        // verbatim slice differs (exotic input), skip rather than emit
+        // segments that don't concatenate to `text`. Entry-less tokens
+        // (raw-character fallback paths) have no forms to look up.
+        let furigana = match entry {
+            Some(seq) if self.include_furigana && text == word_info.text => {
+                self.token_furigana(seq, &word_info.text, &reading)?
+            }
+            _ => Vec::new(),
+        };
 
         Ok(V2Token {
             text,
@@ -654,41 +656,52 @@ impl V2Builder<'_> {
         })
     }
 
-    /// Ruby segments for `text` against `reading` via the ported kanji
-    /// reading alignment; empty when there is nothing to align or no
-    /// alignment exists.
-    fn align_furigana(
+    /// Ruby segments for a token: looked up from the stored furigana of
+    /// its entry's kanji forms, or derived from the base form when the
+    /// token is a conjugation (see `kanji::kani_furigana`). Empty when
+    /// the text has no kanji or no form applies.
+    fn token_furigana(
         &self,
+        seq: i32,
         text: &str,
         reading: &str,
     ) -> Result<Vec<V2Furigana>, KaniDbError> {
-        if !text.chars().any(is_kanji_char) {
+        if !text.chars().any(kani_is_kanji) {
             return Ok(Vec::new());
         }
-        let Some(segments) = match_readings(self.ctx, text, reading)? else {
-            return Ok(Vec::new());
-        };
-        Ok(segments.into_iter().map(furigana_from_segment).collect())
+        let mut kanji_forms = self.ctx.store.kanji_texts_by_seq_any(&[seq])?;
+        kanji_forms.sort_by_key(|form| form.ord);
+        // Kana forms carry no readings but can be the counter inside a
+        // token (十キロ under キロ, 三つ目 under つ).
+        let mut kana_forms = self.ctx.store.kana_texts_by_seq_any(&[seq])?;
+        kana_forms.sort_by_key(|form| form.ord);
+        let mut records: Vec<Cow<'static, str>> = Vec::with_capacity(kanji_forms.len());
+        for form in &kanji_forms {
+            records.push(
+                self.ctx
+                    .store
+                    .kani_kanji_form_furigana(form.id)?
+                    .unwrap_or(Cow::Borrowed("")),
+            );
+        }
+        let forms: Vec<(&str, &str)> = kanji_forms
+            .iter()
+            .zip(&records)
+            .map(|(form, record)| (form.text.as_ref(), record.as_ref()))
+            .chain(kana_forms.iter().map(|form| (form.text.as_ref(), "")))
+            .collect();
+        Ok(kani_token_furigana(text, reading, &forms)
+            .into_iter()
+            .map(v2_furigana)
+            .collect())
     }
 }
 
-fn furigana_from_segment(segment: MatchedSegment) -> V2Furigana {
-    match segment {
-        MatchedSegment::Kanji { kanji, reading } => V2Furigana {
-            text: kanji,
-            reading: Some(reading.reading),
-        },
-        MatchedSegment::NonKanji(text) => V2Furigana {
-            text,
-            reading: None,
-        },
+fn v2_furigana(segment: KaniFuriganaSegment) -> V2Furigana {
+    V2Furigana {
+        text: segment.text,
+        reading: segment.reading,
     }
-}
-
-/// `*kanji-regex*` membership — same range as `kanji::matching::is_kanji`
-/// (private there; keep in sync).
-fn is_kanji_char(c: char) -> bool {
-    matches!(c, '々' | 'ヶ' | '〆' | '\u{4e00}'..='\u{9faf}')
 }
 
 // --- entries table ---
@@ -728,31 +741,19 @@ fn build_entries(
             .collect();
 
         let entry_kanji: Vec<_> = kanji_rows.iter().filter(|row| row.seq == seq).collect();
-        let restricted: Vec<(String, String)> = if entry_kanji.is_empty() {
-            Vec::new()
-        } else {
-            ctx.store
-                .restricted_readings_by_seq(seq)?
-                .into_iter()
-                .map(|(reading, text)| (reading.into_owned(), text.into_owned()))
-                .collect()
-        };
 
         let mut kanji: Vec<V2Form> = Vec::with_capacity(entry_kanji.len());
         for row in entry_kanji {
-            let paired_reading = include_furigana
-                .then(|| reading_for_kanji_form(&row.text, &entry_kana, &restricted))
-                .flatten();
-            let furigana = match paired_reading {
-                Some(reading) => {
-                    match match_readings(ctx, &row.text, reading)? {
-                        Some(segments) => {
-                            segments.into_iter().map(furigana_from_segment).collect()
-                        }
-                        None => Vec::new(),
-                    }
+            let furigana = if include_furigana {
+                match ctx.store.kani_kanji_form_furigana(row.id)? {
+                    Some(stored) => kani_furigana_segments(&row.text, &stored)
+                        .into_iter()
+                        .map(v2_furigana)
+                        .collect(),
+                    None => Vec::new(),
                 }
-                None => Vec::new(),
+            } else {
+                Vec::new()
             };
             kanji.push(V2Form {
                 text: row.text.clone().into_owned(),
@@ -772,28 +773,6 @@ fn build_entries(
         );
     }
     Ok(entries)
-}
-
-/// The first kana form a kanji writing pairs with: skips `nokanji` readings
-/// and honors restricted-reading rows; falls back to the entry's first kana.
-fn reading_for_kanji_form<'a>(
-    kanji_text: &str,
-    entry_kana: &[&'a KanaText],
-    restricted: &[(String, String)],
-) -> Option<&'a str> {
-    entry_kana
-        .iter()
-        .filter(|kana| !kana.nokanji)
-        .find(|kana| {
-            let mut restrictions = restricted
-                .iter()
-                .filter(|(reading, _)| reading == kana.text.as_ref())
-                .peekable();
-            restrictions.peek().is_none()
-                || restrictions.any(|(_, restricted_kanji)| restricted_kanji == kanji_text)
-        })
-        .or_else(|| entry_kana.first())
-        .map(|kana| kana.text.as_ref())
 }
 
 /// Structured senses for one entry, straight off the gloss and sense_prop

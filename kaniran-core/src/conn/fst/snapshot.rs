@@ -16,7 +16,7 @@ pub const KANI_FST_MAGIC: [u8; 8] = *b"KANIFST1";
 /// Bumped on any change to [`KaniFstSnapshot`] or the row structs
 /// it contains. Readers will refuse an archive whose header version
 /// (and [`KaniFstSnapshotMeta::format_version`]) differs.
-pub const KANI_FST_FORMAT_VERSION: u32 = 1;
+pub const KANI_FST_FORMAT_VERSION: u32 = 2;
 
 /// Header length in bytes: magic + little-endian `u32` version + zero
 /// padding. A multiple of 16 so the rkyv payload keeps the mmap's
@@ -87,8 +87,13 @@ pub struct KaniFstEntryRow {
 ///     id: 50963, seq: 1536670, text: "夜空", ord: 0, common: Some(17),
 ///     common_tags: "[ichi1][news1][nf17]", conjugate_p: true,
 ///     nokanji: false, best_kana: Some("よぞら"), ctid: 50962,
+///     kani_furigana: "よぞら=よ|ぞら",
 /// }
 /// ```
+///
+/// `kani_furigana` is the dump-time furigana record of the form, one
+/// alignment per applicable kana (see [`crate::kanji::kani_furigana`]);
+/// empty when no kana aligns.
 #[derive(Debug, Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct KaniFstKanjiTextRow {
     pub id: i32,
@@ -101,6 +106,7 @@ pub struct KaniFstKanjiTextRow {
     pub nokanji: bool,
     pub best_kana: Option<String>,
     pub ctid: u32,
+    pub kani_furigana: String,
 }
 
 /// `kana_text` table row — same narrowing and `ctid` role as
