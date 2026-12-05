@@ -8,13 +8,36 @@ fn segment(text: &str, reading: Option<&str>) -> KaniFuriganaSegment {
 }
 
 // The reading table's rows for the kanji used below, ja_na excluded,
-// in id order (ichiran_latest, 2026-09-08).
+// in id order (ichiran_latest, 2026-09-08), and the okurigana table's rows
+// for the kanji of the okurigana tests (ichiran_latest, 2026-12-05).
 struct FixtureReadings;
 
 impl KaniReadingSource for FixtureReadings {
     fn reading_pairs(&self, c: char) -> Result<Vec<(String, String)>, KaniDbError> {
         Ok(pairs_of(c))
     }
+
+    fn reading_okurigana(&self, c: char) -> Result<Vec<(String, String)>, KaniDbError> {
+        Ok(okurigana_of(c))
+    }
+}
+
+fn okurigana_of(c: char) -> Vec<(String, String)> {
+    let raw: &[(&str, &str)] = match c {
+        '受' => &[("う", "かる"), ("う", "け"), ("う", "ける")],
+        '一' => &[("ひと", "つ")],
+        '摘' => &[("つ", "む")],
+        '付' => &[
+            ("つ", "き"), ("つ", "く"), ("つ", "け"), ("つ", "ける"),
+            ("づ", "き"), ("づ", "く"), ("づ", "け"), ("づ", "ける"),
+        ],
+        '引' => &[("ひ", "ける"), ("ひ", "く")],
+        '越' => &[("こ", "える"), ("こ", "す"), ("ご", "え"), ("ご", "し")],
+        '締' => &[("し", "め"), ("し", "める"), ("し", "まり"), ("し", "まる"), ("じ", "め")],
+        '切' => &[("き", "れ"), ("き", "れる"), ("き", "り"), ("き", "る"), ("ぎ", "れ"), ("ぎ", "り")],
+        _ => &[],
+    };
+    raw.iter().map(|(reading, okurigana)| (reading.to_string(), okurigana.to_string())).collect()
 }
 
 fn pairs_of(c: char) -> Vec<(String, String)> {
@@ -37,6 +60,14 @@ fn pairs_of(c: char) -> Vec<(String, String)> {
         '良' => &[("りょう", "ja_on"), ("よ", "ja_kun"), ("い", "ja_kun")],
         '連' => &[("れん", "ja_on"), ("つら", "ja_kun"), ("つ", "ja_kun"), ("づ", "ja_kun")],
         '食' => &[("しょく", "ja_on"), ("じき", "ja_on"), ("く", "ja_kun"), ("た", "ja_kun"), ("は", "ja_kun")],
+        '受' => &[("じゅ", "ja_on"), ("う", "ja_kun")],
+        '一' => &[("いち", "ja_on"), ("いつ", "ja_on"), ("ひと", "ja_kun")],
+        '摘' => &[("てき", "ja_on"), ("つ", "ja_kun")],
+        '付' => &[("ふ", "ja_on"), ("つ", "ja_kun"), ("づ", "ja_kun"), ("づけ", "ja_kun"), ("つき", "ja_kun"), ("づき", "ja_kun")],
+        '引' => &[("いん", "ja_on"), ("ひ", "ja_kun")],
+        '越' => &[("えつ", "ja_on"), ("おつ", "ja_on"), ("こ", "ja_kun"), ("ご", "ja_kun")],
+        '締' => &[("てい", "ja_on"), ("し", "ja_kun"), ("じ", "ja_kun")],
+        '切' => &[("せつ", "ja_on"), ("さい", "ja_on"), ("き", "ja_kun"), ("ぎ", "ja_kun")],
         _ => &[],
     };
     raw.iter().map(|(reading, kind)| (reading.to_string(), kind.to_string())).collect()
@@ -259,4 +290,86 @@ fn unrelated_form_or_multi_kanji_mismatch_yields_nothing() {
     assert!(kani_token_furigana("たべた", "たべた", &[("食べる", "たべる=た")]).is_empty());
     // 上げ segmented under 揚げる: the token's kanji is in no form.
     assert!(kani_token_furigana("上げ", "あげ", &[("揚げる", "あげる=あ")]).is_empty());
+}
+
+#[test]
+fn form_without_okurigana_folds_it_into_each_kanji() {
+    // 受付 うけつけ (1588060) and 締切 しめきり (1594590) are written without
+    // their okurigana; the plain search gave 受(う)付(けつけ), 締(し)切(めきり).
+    let stored = kani_furigana_record(&FixtureReadings, "受付", &["うけつけ"]).unwrap();
+    assert_eq!(stored, "うけつけ=うけ|つけ");
+    assert_eq!(
+        kani_furigana_segments("受付", &stored),
+        vec![segment("受", Some("うけ")), segment("付", Some("つけ"))]
+    );
+    assert_eq!(
+        kani_furigana_string(&FixtureReadings, "締切", "しめきり").unwrap().as_deref(),
+        Some("しめ|きり")
+    );
+    // Okurigana written for one kanji and dropped for the next: 受け付.
+    assert_eq!(
+        kani_furigana_string(&FixtureReadings, "受け付", "うけつけ").unwrap().as_deref(),
+        Some("う|つけ")
+    );
+}
+
+#[test]
+fn folded_verb_ending_takes_the_continuative_and_doubles_before_a_kanji() {
+    // 引越 ひっこし (1601880): 越す's す becomes し, and 引く's き doubles
+    // into っ before 越.
+    assert_eq!(
+        kani_furigana_string(&FixtureReadings, "引越", "ひっこし").unwrap().as_deref(),
+        Some("ひっ|こし")
+    );
+}
+
+#[test]
+fn okurigana_that_explains_the_kana_only_in_part_is_not_used() {
+    // 一摘み ひとつまみ (1162690): 摘 has only つ, so no alignment is regular.
+    // Folding 一's okurigana つ would give 一(ひとつ)摘(ま)み.
+    assert_eq!(
+        kani_furigana_string(&FixtureReadings, "一摘み", "ひとつまみ").unwrap().as_deref(),
+        Some("ひと|つま")
+    );
+}
+
+/// Readings without okurigana; asking for okurigana fails the test.
+struct NoOkuriganaAsked;
+
+impl KaniReadingSource for NoOkuriganaAsked {
+    fn reading_pairs(&self, c: char) -> Result<Vec<(String, String)>, KaniDbError> {
+        Ok(pairs_of(c))
+    }
+
+    fn reading_okurigana(&self, c: char) -> Result<Vec<(String, String)>, KaniDbError> {
+        panic!("okurigana asked for {c} although the plain search found regular readings");
+    }
+}
+
+#[test]
+fn form_the_plain_search_aligns_never_folds_okurigana() {
+    assert_eq!(
+        kani_furigana_record(&NoOkuriganaAsked, "持ち帰る", &["もちかえる"]).unwrap(),
+        "もちかえる=も|かえ"
+    );
+    assert_eq!(
+        kani_furigana_string(&NoOkuriganaAsked, "受付", "じゅふ").unwrap().as_deref(),
+        Some("じゅ|ふ")
+    );
+}
+
+#[test]
+fn runtime_context_reads_the_same_okurigana_as_the_fixture() {
+    let ctx = crate::test_support::shared_ctx();
+    for kanji in ['受', '付', '引', '越', '締', '切', '一', '摘'] {
+        let mut runtime = ctx.reading_okurigana(kanji).unwrap();
+        runtime.sort();
+        let mut fixture = okurigana_of(kanji);
+        fixture.sort();
+        assert_eq!(runtime, fixture, "okurigana of {kanji}");
+    }
+    assert_eq!(
+        kani_furigana_string(&ctx, "受付", "うけつけ").unwrap().as_deref(),
+        Some("うけ|つけ")
+    );
 }

@@ -57,6 +57,21 @@ impl crate::kanji::kani_reading_source::KaniReadingSource for KaniPostgresBacken
             .map(|(reading, kind)| (reading.into_owned(), kind.into_owned()))
             .collect())
     }
+
+    fn reading_okurigana(&self, kanji: char) -> Result<Vec<(String, String)>, crate::conn::KaniDbError> {
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for kanji_row in self.kanji_by_text(&kanji.to_string())? {
+            for reading in self.readings_non_nanori_by_kanji_id(kanji_row.id)? {
+                for okurigana in self.okurigana_texts_by_reading_id(reading.id)? {
+                    let pair = (reading.text.clone(), okurigana.into_owned());
+                    if !pairs.contains(&pair) {
+                        pairs.push(pair);
+                    }
+                }
+            }
+        }
+        Ok(pairs)
+    }
 }
 
 impl KaniBackend for KaniPostgresBackend {

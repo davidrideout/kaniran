@@ -425,6 +425,10 @@ name = "v2_v1_word_test"
 path = "audit/core/v2_v1_word_test.rs"
 
 [[bin]]
+name = "furigana_archive_diff"
+path = "audit/kanji/furigana_archive_diff.rs"
+
+[[bin]]
 name = "conj_prop_json_test"
 path = "audit/dict/conj_prop_json_test.rs"
 

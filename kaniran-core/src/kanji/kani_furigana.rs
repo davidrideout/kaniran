@@ -9,7 +9,8 @@
 //! means no alignment was found for any kana.
 
 use super::kani_reading_source::KaniReadingSource;
-use super::matching::{make_rmap, match_readings_star, MatchItem, MatchResult};
+use super::matching::{make_rmap, match_readings_star, MatchItem, MatchResult, RmapEntry};
+use super::readings::get_reading_alternatives;
 use crate::characters::voicing::{rendaku, Voicing};
 use crate::conn::KaniDbError;
 
@@ -86,6 +87,16 @@ fn kana_applies(kana: &str, kanji_text: &str, restricted: &[(String, String)]) -
 /// the ported reading map and search (`kanji::matching`), joined by
 /// [`KANI_FURIGANA_SEPARATOR`]. `None` when the text has no kanji or no
 /// alignment exists.
+///
+/// The ported map knows only bare kun readings (受 う, 付 つ), so a form
+/// written without okurigana leaves kana that only an irregular reading
+/// can take: 受付 うけつけ comes out 受(う)付(けつけ). When the plain
+/// search needs an irregular reading, it runs again with each kun
+/// reading's okurigana folded in (see [`kani_okurigana_rmap`]), and that
+/// alignment is kept only when it needs no irregular reading at all:
+/// 受(うけ)付(つけ). A partial fit stays plain — 一摘み ひとつまみ would
+/// otherwise trade 一(ひと)摘(つま)み for 一(ひとつ)摘(ま)み. A form the
+/// plain search aligns without irregular readings never changes.
 pub fn kani_furigana_string(
     source: &impl KaniReadingSource,
     text: &str,
@@ -95,7 +106,15 @@ pub fn kani_furigana_string(
         return Ok(None);
     }
     let rmap = make_rmap(source, text)?;
-    let MatchResult::Some { items, .. } = match_readings_star(&rmap, kana) else {
+    let mut best = match_readings_star(&rmap, kana);
+    if matches!(&best, MatchResult::Some { score, .. } if *score < 0) {
+        let folded = kani_okurigana_rmap(source, text, rmap)?;
+        let retry = match_readings_star(&folded, kana);
+        if matches!(&retry, MatchResult::Some { score: 0, .. }) {
+            best = retry;
+        }
+    }
+    let MatchResult::Some { items, .. } = best else {
         return Ok(None);
     };
     let readings: Vec<&str> = items
@@ -106,6 +125,87 @@ pub fn kani_furigana_string(
         })
         .collect();
     Ok(Some(readings.join(&KANI_FURIGANA_SEPARATOR.to_string())))
+}
+
+/// `text`'s reading map with every kun reading of each kanji also offered
+/// with its okurigana folded in, as a form written without okurigana
+/// reads it: 受 (う, okurigana け/ける/かる) also offers うけ, うける, うか,
+/// うかる. Voiced variants follow the plain map's rule (not on the first
+/// character). The iteration and abbreviation marks (々, ヶ, 〆) are left
+/// as they are.
+fn kani_okurigana_rmap(
+    source: &impl KaniReadingSource,
+    text: &str,
+    mut rmap: Vec<RmapEntry>,
+) -> Result<Vec<RmapEntry>, KaniDbError> {
+    for (position, (character, entry)) in text.chars().zip(rmap.iter_mut()).enumerate() {
+        let RmapEntry::Readings(candidates) = entry else {
+            continue;
+        };
+        if matches!(character, '々' | 'ヶ' | '〆') {
+            continue;
+        }
+        for (reading, okurigana) in source.reading_okurigana(character)? {
+            for folded in folded_readings(&reading, &okurigana) {
+                candidates.extend(
+                    get_reading_alternatives(&folded, "ja_kun", position > 0)
+                        .into_iter()
+                        .map(Into::into),
+                );
+            }
+        }
+    }
+    Ok(rmap)
+}
+
+/// The readings a kanji takes when the okurigana after `reading` is
+/// written into it: each leading part of the okurigana (う + け → うけ,
+/// うける), the continuative of a verb ending (こ + す → こし, 越 in
+/// 引越), and those with a final き, く, ち, つ or り doubled into っ
+/// before the next kanji (ひ + く → ひき → ひっ, 引 in 引越 ひっこし).
+fn folded_readings(reading: &str, okurigana: &str) -> Vec<String> {
+    let okurigana_chars: Vec<char> = okurigana.chars().collect();
+    let mut folded: Vec<String> = Vec::new();
+    for end in 1..=okurigana_chars.len() {
+        let written: String = okurigana_chars[..end].iter().collect();
+        folded.push(format!("{reading}{written}"));
+    }
+    if let Some((&last, stem)) = okurigana_chars.split_last() {
+        if let Some(continuative) = continuative_ending(last) {
+            let stem: String = stem.iter().collect();
+            folded.push(format!("{reading}{stem}{continuative}"));
+        }
+    }
+    let doubled: Vec<String> = folded
+        .iter()
+        .filter_map(|form| {
+            let (last, rest) = split_last_char(form)?;
+            matches!(last, 'き' | 'く' | 'ち' | 'つ' | 'り').then(|| format!("{rest}っ"))
+        })
+        .collect();
+    folded.extend(doubled);
+    folded
+}
+
+/// The continuative (連用形) kana for a verb's dictionary-form ending.
+fn continuative_ending(ending: char) -> Option<char> {
+    Some(match ending {
+        'う' => 'い',
+        'く' => 'き',
+        'ぐ' => 'ぎ',
+        'す' => 'し',
+        'つ' => 'ち',
+        'ぬ' => 'に',
+        'ぶ' => 'び',
+        'む' => 'み',
+        'る' => 'り',
+        _ => return None,
+    })
+}
+
+fn split_last_char(text: &str) -> Option<(char, &str)> {
+    let last = text.chars().next_back()?;
+    Some((last, &text[..text.len() - last.len_utf8()]))
 }
 
 /// Dump-time: the stored record for a form, one alignment per kana in

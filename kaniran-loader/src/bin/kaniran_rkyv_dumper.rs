@@ -633,13 +633,15 @@ fn fst_entry_row(row: Entry) -> KaniFstEntryRow {
 }
 
 /// Kanji readings from the fetched `kanji` + `reading` rows, excluded
-/// types left out, in reading-id order like the runtime query.
+/// types left out, in reading-id order like the runtime query, and the
+/// okurigana of each reading from the `okurigana` rows.
 struct KaniDumpReadingSource {
     by_char: HashMap<char, Vec<(String, String)>>,
+    okurigana_by_char: HashMap<char, Vec<(String, String)>>,
 }
 
 impl KaniDumpReadingSource {
-    fn from_rows(kanji: &[Kanji], readings: &[Reading]) -> Self {
+    fn from_rows(kanji: &[Kanji], readings: &[Reading], okurigana: &[Okurigana]) -> Self {
         let kanji_char_by_id: HashMap<i32, char> = kanji
             .iter()
             .filter_map(|row| row.text.chars().next().map(|c| (row.id, c)))
@@ -665,13 +667,42 @@ impl KaniDumpReadingSource {
                 (c, pairs.into_iter().map(|(_, text, kind)| (text, kind)).collect())
             })
             .collect();
-        Self { by_char }
+
+        let reading_by_id: HashMap<i32, &Reading> =
+            readings.iter().map(|reading| (reading.id, reading)).collect();
+        let mut okurigana_rows: Vec<&Okurigana> = okurigana.iter().collect();
+        okurigana_rows.sort_by_key(|row| (row.reading_id, row.id));
+        let mut okurigana_by_char: HashMap<char, Vec<(String, String)>> = HashMap::new();
+        for row in okurigana_rows {
+            let Some(reading) = reading_by_id.get(&row.reading_id) else {
+                continue;
+            };
+            if KANI_EXCLUDED_READING_TYPES.contains(&reading.reading_type.as_str()) {
+                continue;
+            }
+            let Some(&c) = kanji_char_by_id.get(&reading.kanji_id) else {
+                continue;
+            };
+            let pair = (reading.text.clone(), row.text.clone());
+            let pairs = okurigana_by_char.entry(c).or_default();
+            if !pairs.contains(&pair) {
+                pairs.push(pair);
+            }
+        }
+        Self {
+            by_char,
+            okurigana_by_char,
+        }
     }
 }
 
 impl KaniReadingSource for KaniDumpReadingSource {
     fn reading_pairs(&self, kanji: char) -> Result<Vec<(String, String)>, KaniDbError> {
         Ok(self.by_char.get(&kanji).cloned().unwrap_or_default())
+    }
+
+    fn reading_okurigana(&self, kanji: char) -> Result<Vec<(String, String)>, KaniDbError> {
+        Ok(self.okurigana_by_char.get(&kanji).cloned().unwrap_or_default())
     }
 }
 
@@ -684,10 +715,11 @@ fn compute_kanji_form_furigana(
     restricted_readings: &[RestrictedReadings],
     kanji: &[Kanji],
     readings: &[Reading],
+    okurigana: &[Okurigana],
     conjugated_seqs: &HashSet<i32>,
 ) -> Result<Vec<KaniFuriganaRow>, KaniDbError> {
     let started = Instant::now();
-    let source = KaniDumpReadingSource::from_rows(kanji, readings);
+    let source = KaniDumpReadingSource::from_rows(kanji, readings, okurigana);
 
     let mut kana_by_seq: HashMap<i32, Vec<&KaniKanaTextRow>> = HashMap::new();
     for kana in kana_texts {
@@ -1253,6 +1285,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &restricted_readings,
         &kanji,
         &readings,
+        &okurigana,
         &conjugated_seqs,
     )?;
 
