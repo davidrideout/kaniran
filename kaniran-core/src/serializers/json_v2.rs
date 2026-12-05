@@ -11,10 +11,12 @@
 //! normalized span back to the input chars it came from, so concatenating
 //! `tokens[].text` reproduces the input exactly.
 //!
-//! The conjugation walk mirrors the data access of
-//! [`crate::dict::conj::conj_info_json_star_`] but accumulates a flat
-//! `steps` list instead of nesting `via` chains, and fetches no senses —
-//! an analysis points at its root entry instead.
+//! v1 is canonical: a token's `entry` is v1's `seq` whenever that is a real
+//! dictionary entry, and its analyses are v1's `conj` list, root spellings
+//! included. The conjugation walk mirrors
+//! [`crate::dict::conj::conj_info_json`] but accumulates a flat `steps` list
+//! instead of nesting `via` chains, and fetches no senses — an analysis
+//! points at its root entry instead.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,12 +31,15 @@ use crate::conn::kani_context::KaniranContext;
 use crate::conn::KaniDbError;
 use crate::core::kani_romanize_method::KaniRomanizeMethod;
 use crate::core::romanize::{join_parts, romanize_word_info, RomanizeStarSegment};
-use crate::dict::conj::{select_conjs_and_props, FilterPropsText};
+use crate::dict::conj::{get_conj_data, select_conjs_and_props, FilterPropsText, FromOrConjIds};
 use crate::dict::dao::{ConjProp, KanaText, WordConjugations};
 use crate::dict::grammar::suffix::constants::suffix_class;
 use crate::dict::grammar::suffix::init::get_suffix_description;
+use crate::dict::kani_word::{KaniSimpleTextDispatchEnum, KaniWordDispatchEnum};
 use crate::dict::load::conj_rules::get_conj_description;
-use crate::dict::word_info::{WordInfo, WordInfoKana, WordInfoSeq};
+use crate::dict::readings::{find_words_seqs, get_original_text_once};
+use crate::dict::senses::get_senses_json;
+use crate::dict::word_info::{word_info_reading, WordInfo, WordInfoKana, WordInfoSeq};
 use crate::dict::word_info_str::reading_str_seq;
 use crate::kanji::kani_furigana::{
     kani_furigana_segments, kani_is_kanji, kani_token_furigana, KaniFuriganaSegment,
@@ -141,8 +146,10 @@ struct V2Furigana {
 }
 
 /// One conjugation analysis: the root entry plus the ordered steps that
-/// produce the surface form. `base_reading` is the specific root reading
-/// this derivation used — not derivable from the entry's form list.
+/// produce the surface form. `base_form`/`base_reading` are the root as the
+/// text conjugates it (かじりつく, not the entry's first reading かぶりつく),
+/// or the entry's headword when that form isn't found (`reading_matched`
+/// false).
 #[derive(Debug, Clone, Serialize)]
 struct V2Analysis {
     entry: i32,
@@ -404,6 +411,47 @@ struct TokenPlacement {
     score: i32,
 }
 
+/// One v1 `conj` entry: the analyses it flattens to (one per `via` chain,
+/// none when its chain is empty) and whether v1 marks its root form as found
+/// in the text (`readok`, taken from the first chain).
+struct ConjGroup {
+    reading_matched: bool,
+    analyses: Vec<V2Analysis>,
+}
+
+/// Whether v1 shows a word's own meanings (`has-gloss` in
+/// `word_info_gloss_json`): only when it isn't showing a suffix note, its
+/// match isn't restricted to specific conjugations, and some sense applies
+/// to its reading. Asked only when a root form isn't found, so computed on
+/// first use.
+struct OwnMeanings<'a> {
+    word_info: &'a WordInfo,
+    seq: i32,
+    possible: bool,
+    shown: Option<bool>,
+}
+
+impl OwnMeanings<'_> {
+    fn shown(&mut self, ctx: &KaniranContext) -> Result<bool, KaniDbError> {
+        if !self.possible {
+            return Ok(false);
+        }
+        if let Some(shown) = self.shown {
+            return Ok(shown);
+        }
+        let senses = get_senses_json(
+            ctx,
+            self.seq,
+            &[],
+            None,
+            Some(|| word_info_reading(ctx, self.word_info)),
+        )?;
+        let shown = !senses.is_empty();
+        self.shown = Some(shown);
+        Ok(shown)
+    }
+}
+
 impl V2Builder<'_> {
     /// The verbatim input slice behind the normalized char range
     /// `[start, end)`.
@@ -486,20 +534,17 @@ impl V2Builder<'_> {
         }
 
         let reading = first_reading(word_info);
-        let analyses = self.analyze(word_info, entry_seqs)?;
-        let entry = analyses
-            .first()
-            .map(|analysis| analysis.entry)
-            .or_else(|| single_seq(&word_info.seq));
-        if let Some(entry) = entry {
-            entry_seqs.insert(entry);
-        }
-
+        // v1 shows a suffix member's grammar note in place of its meanings.
         let suffix = if placement.is_suffix {
-            entry.and_then(|seq| self.suffix_info(seq))
+            single_seq(&word_info.seq).and_then(|seq| self.suffix_info(seq))
         } else {
             None
         };
+        let analyses = self.analyze(word_info, suffix.is_some(), entry_seqs)?;
+        let entry = self.reported_entry(word_info, &analyses)?;
+        if let Some(entry) = entry {
+            entry_seqs.insert(entry);
+        }
 
         let counter = word_info
             .counter
@@ -556,11 +601,8 @@ impl V2Builder<'_> {
         word_info: &WordInfo,
         entry_seqs: &mut BTreeSet<i32>,
     ) -> Result<V2Alternative, KaniDbError> {
-        let analyses = self.analyze(word_info, entry_seqs)?;
-        let entry = analyses
-            .first()
-            .map(|analysis| analysis.entry)
-            .or_else(|| single_seq(&word_info.seq));
+        let analyses = self.analyze(word_info, false, entry_seqs)?;
+        let entry = self.reported_entry(word_info, &analyses)?;
         if let Some(entry) = entry {
             entry_seqs.insert(entry);
         }
@@ -573,37 +615,83 @@ impl V2Builder<'_> {
         })
     }
 
-    /// Resolve a word's conjugation analyses, empty if it is a dictionary
-    /// form.
+    /// The entry a token reports: v1's id whenever it is a real dictionary
+    /// entry, even where a conjugation of another word has the same spelling
+    /// (よ is the particle, not a form of いい). Only a generated
+    /// conjugation's id gives way to the root of its first analysis.
+    fn reported_entry(
+        &self,
+        word_info: &WordInfo,
+        analyses: &[V2Analysis],
+    ) -> Result<Option<i32>, KaniDbError> {
+        let own = single_seq(&word_info.seq);
+        if let Some(seq) = own {
+            if self.ctx.store.entry_by_seq(seq)?.is_some_and(|entry| entry.root_p) {
+                return Ok(own);
+            }
+        }
+        Ok(analyses.first().map(|analysis| analysis.entry).or(own))
+    }
+
+    /// A word's conjugation analyses: v1's `conj` list, one analysis per
+    /// `via` chain. Empty for a dictionary form, and for a counter, which v1
+    /// shows without conjugations. `shows_note` is whether v1 shows a suffix
+    /// grammar note in place of the word's meanings.
     fn analyze(
         &self,
         word_info: &WordInfo,
+        shows_note: bool,
         entry_seqs: &mut BTreeSet<i32>,
     ) -> Result<Vec<V2Analysis>, KaniDbError> {
         let Some(seq) = single_seq(&word_info.seq) else {
             return Ok(Vec::new());
         };
+        if word_info.counter.is_some() {
+            return Ok(Vec::new());
+        }
         let text = match &word_info.true_text {
             Some(true_text) => FilterPropsText::One(true_text),
             None => FilterPropsText::None,
         };
-        self.flatten_conj(seq, word_info.conjugations.as_ref(), text, entry_seqs)
+        let mut own_meanings = OwnMeanings {
+            word_info,
+            seq,
+            possible: !shows_note
+                && matches!(word_info.conjugations, None | Some(WordConjugations::Root)),
+            shown: None,
+        };
+        let groups = self.conj_groups(seq, word_info.conjugations.as_ref(), text, &mut own_meanings)?;
+        let analyses: Vec<V2Analysis> = groups.into_iter().flat_map(|group| group.analyses).collect();
+        for analysis in &analyses {
+            entry_seqs.insert(analysis.entry);
+        }
+        Ok(analyses)
     }
 
-    /// Walk the conjugation rows for `seq`, flattening each via chain into
-    /// one analysis whose `steps` run root-to-surface.
-    ///
-    /// Mirrors the data access of `conj_info_json_star_`: the base level
-    /// (`seq_via == None`) holds the root `seq_from`; a `via` level recurses
-    /// and appends its own steps after the deeper ones.
-    fn flatten_conj(
+    /// Walk the conjugation rows for `seq` the way `conj_info_json` does,
+    /// one group per v1 `conj` entry. A base row (`seq_via == None`) is one
+    /// analysis of the root `seq_from`, spelled in the form the text
+    /// conjugates; a word that shows its own meanings drops a base row whose
+    /// form isn't found. A `via` row recurses with the forms it was built
+    /// from and appends its own steps to each deeper chain. When any group
+    /// found its root form, only those are kept.
+    fn conj_groups(
         &self,
         seq: i32,
         conjugations: Option<&WordConjugations>,
         text: FilterPropsText<'_>,
-        entry_seqs: &mut BTreeSet<i32>,
-    ) -> Result<Vec<V2Analysis>, KaniDbError> {
-        let mut out = Vec::new();
+        own_meanings: &mut OwnMeanings<'_>,
+    ) -> Result<Vec<ConjGroup>, KaniDbError> {
+        let one_text;
+        let texts: &[&str] = match text {
+            FilterPropsText::None => &[],
+            FilterPropsText::One(text) => {
+                one_text = [text];
+                &one_text
+            }
+            FilterPropsText::Many(texts) => texts,
+        };
+        let mut groups: Vec<ConjGroup> = Vec::new();
         let mut via_used: Vec<i32> = Vec::new();
 
         for (conj, props, _key) in select_conjs_and_props(self.ctx, seq, conjugations, text)? {
@@ -612,41 +700,84 @@ impl V2Builder<'_> {
                     continue;
                 }
             }
+            let conj_datas =
+                get_conj_data(self.ctx, seq, FromOrConjIds::ConjIds(vec![conj.id]), &[])?;
+            let source_texts = get_original_text_once(&conj_datas, texts);
+            let source_refs: Vec<&str> = source_texts.iter().map(String::as_str).collect();
             let surface_steps: Vec<V2Step> = props.iter().map(step_from_prop).collect();
 
             match conj.seq_via {
                 None => {
+                    let source_form = if source_refs.is_empty() {
+                        None
+                    } else {
+                        find_words_seqs(self.ctx, &source_refs, &[conj.seq_from])?
+                            .into_iter()
+                            .next()
+                    };
+                    if source_form.is_none() && own_meanings.shown(self.ctx)? {
+                        continue;
+                    }
+                    let reading_matched = source_form.is_some();
+                    let reading = match source_form {
+                        Some(KaniWordDispatchEnum::Kanji(kanji_text)) => {
+                            KaniSimpleTextDispatchEnum::Kanji(kanji_text).reading_str(self.ctx)?
+                        }
+                        Some(KaniWordDispatchEnum::Kana(kana_text)) => {
+                            KaniSimpleTextDispatchEnum::Kana(kana_text).reading_str(self.ctx)?
+                        }
+                        Some(_) => panic!("find_words_seqs returns only kanji or kana texts"),
+                        None => reading_str_seq(self.ctx, conj.seq_from)?,
+                    };
                     let (base_form, base_reading) =
-                        split_reading(reading_str_seq(self.ctx, conj.seq_from)?);
-                    entry_seqs.insert(conj.seq_from);
+                        split_reading(reading.map(|reading| strip_marks(&reading)));
                     let description = build_display(&surface_steps);
-                    out.push(V2Analysis {
-                        entry: conj.seq_from,
-                        steps: surface_steps,
-                        base_form,
-                        base_reading,
-                        description,
-                        reading_matched: true,
+                    groups.push(ConjGroup {
+                        reading_matched,
+                        analyses: vec![V2Analysis {
+                            entry: conj.seq_from,
+                            steps: surface_steps,
+                            base_form,
+                            base_reading,
+                            description,
+                            reading_matched,
+                        }],
                     });
                 }
                 Some(via) => {
-                    let deeper =
-                        self.flatten_conj(via, None, FilterPropsText::None, entry_seqs)?;
-                    for mut chain in deeper {
-                        chain.steps.extend(surface_steps.iter().cloned());
-                        chain.description = build_display(&chain.steps);
-                        out.push(chain);
-                    }
+                    let deeper = self.conj_groups(
+                        via,
+                        None,
+                        FilterPropsText::Many(&source_refs),
+                        own_meanings,
+                    )?;
+                    let reading_matched = deeper.first().is_some_and(|group| group.reading_matched);
+                    let analyses = deeper
+                        .into_iter()
+                        .flat_map(|group| group.analyses)
+                        .map(|mut chain| {
+                            chain.steps.extend(surface_steps.iter().cloned());
+                            chain.description = build_display(&chain.steps);
+                            chain
+                        })
+                        .collect();
+                    groups.push(ConjGroup {
+                        reading_matched,
+                        analyses,
+                    });
                     via_used.push(via);
                 }
             }
         }
 
-        Ok(out)
+        if groups.iter().any(|group| group.reading_matched) {
+            groups.retain(|group| group.reading_matched);
+        }
+        Ok(groups)
     }
 
-    /// The suffix-grammar annotation for a suffix member's entry: machine
-    /// class plus display description.
+    /// The suffix-grammar annotation for a suffix member's own id (as v1
+    /// looks it up): machine class plus display description.
     fn suffix_info(&self, seq: i32) -> Option<V2Suffix> {
         let description = get_suffix_description(self.ctx, seq)?;
         let class = suffix_class(self.ctx).get(&seq).cloned();

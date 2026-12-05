@@ -367,3 +367,138 @@ fn include_furigana_false_drops_ruby_everywhere_else_stays() {
     assert_eq!(taberu_kanji["text"], "食べる");
     assert!(taberu_kanji.get("furigana").is_none());
 }
+
+// --- v1 is canonical: entry ids and root spellings follow v1 ---
+//
+// Corpus sentences (cli_full_ichiran_latest_2026_06_09) at the cli_full beam
+// width. v1 ids, root readings, and reading matches are from
+// `ichiran-cli-latest -f -l 5` on .80; root entry ids are the ichiran_latest
+// conjugation rows behind v1's conjugation.
+
+fn render_limit_5(input: &str) -> Value {
+    let ctx = crate::test_support::shared_ctx();
+    let document = render(&ctx, input, method(), 5, V2Options::default()).unwrap();
+    serde_json::from_str(&document).unwrap()
+}
+
+fn word_token<'a>(value: &'a Value, text: &str) -> &'a Value {
+    value["tokens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|token| token["text"] == text)
+        .unwrap_or_else(|| panic!("no token {text}"))
+}
+
+#[test]
+fn a_real_entry_is_reported_even_when_it_also_matches_a_conjugation() {
+    // v1 gives よ the particle's id 2029090 and also lists it as a form of
+    // いい (2820690); the root stays in the analysis. 待って is a generated
+    // conjugation (10294839), so it reports its root 待つ.
+    let value = render_limit_5("まあ 待ってよ");
+    let yo = word_token(&value, "よ");
+    assert_eq!(yo["entry"], 2029090);
+    assert_eq!(yo["conjugation"][0]["entry"], 2820690);
+    assert_eq!(yo["conjugation"][0]["base_form"], "いい");
+
+    let matte = word_token(&value, "待って");
+    assert_eq!(matte["entry"], 1410590);
+    assert_eq!(matte["conjugation"][0]["entry"], 1410590);
+    assert_eq!(matte["conjugation"][0]["base_form"], "待つ");
+    assert_eq!(matte["conjugation"][0]["base_reading"], "まつ");
+    assert_entry_integrity(&value);
+}
+
+#[test]
+fn grammar_note_and_conjugation_only_words_keep_their_v1_entry() {
+    // v1 shows できる (1340450 出来る) with only a grammar note and its
+    // conjugation off 為る (1157170).
+    let value = render_limit_5("有機化学の理論は構造論と反応論に大別できる。");
+    let dekiru = word_token(&value, "できる");
+    assert_eq!(dekiru["entry"], 1340450);
+    assert!(dekiru.get("suffix").is_some());
+    let analysis = &dekiru["conjugation"][0];
+    assert_eq!(analysis["entry"], 1157170);
+    assert_eq!(analysis["base_form"], "為る");
+    assert_eq!(analysis["base_reading"], "する");
+    assert_entry_integrity(&value);
+
+    // v1 shows 続いて (2542450) with only its conjugation off 続く (1405790).
+    let value = render_limit_5("この河はニューオリンズまで続いている。");
+    let tsuzuite = word_token(&value, "続いて");
+    assert_eq!(tsuzuite["entry"], 2542450);
+    assert_eq!(tsuzuite["conjugation"][0]["entry"], 1405790);
+    assert_eq!(tsuzuite["conjugation"][0]["base_form"], "続く");
+    assert_entry_integrity(&value);
+}
+
+#[test]
+fn tied_alternatives_follow_the_same_entry_rule() {
+    // v1 ties three いけない: generated conjugations of 生ける (1587190) and
+    // 行く (1578850), which report their roots, and the real entry 1000730
+    // 行けない, which stays itself rather than its root 行ける (1631370).
+    let value = render_limit_5("彼を笑ってはいけない。");
+    let ikenai = word_token(&value, "いけない");
+    assert_eq!(ikenai["entry"], 1587190);
+    let alternatives = ikenai["alternatives"].as_array().unwrap();
+    assert_eq!(alternatives.len(), 2);
+    assert_eq!(alternatives[0]["entry"], 1578850);
+    assert_eq!(alternatives[1]["entry"], 1000730);
+    assert_eq!(alternatives[1]["conjugation"][0]["entry"], 1631370);
+    assert_entry_integrity(&value);
+}
+
+#[test]
+fn the_root_is_spelled_the_way_the_text_conjugates_it() {
+    // 齧り付く's first reading is かぶりつく; the text conjugates かじりつく.
+    let value = render_limit_5(
+        "「ええ、後からかじりついて、『姐さん、お金をおくれよう』って言って、……」",
+    );
+    let analysis = &word_token(&value, "かじりついて")["conjugation"][0];
+    assert_eq!(analysis["entry"], 1575570);
+    assert_eq!(analysis["base_form"], "齧り付く");
+    assert_eq!(analysis["base_reading"], "かじりつく");
+
+    // 来る (1547720) reads くる and クる; v1 names クる for the tied きた.
+    let value = render_limit_5("時はきた。");
+    let kita = word_token(&value, "きた");
+    assert_eq!(kita["entry"], 1520670);
+    let kuru = &kita["alternatives"][0]["conjugation"][0];
+    assert_eq!(kuru["entry"], 1547720);
+    assert_eq!(kuru["base_form"], "来る");
+    assert_eq!(kuru["base_reading"], "クる");
+}
+
+#[test]
+fn analyses_whose_root_form_was_found_win_and_misses_are_flagged() {
+    // じゃない (10019840) is a conjugation of both ではある and だ; v1 keeps
+    // only だ (2089020), the one whose form the text was built from.
+    let value = render_limit_5("今じゃない");
+    let ja_nai = word_token(&value, "じゃない");
+    let analyses = ja_nai["conjugation"].as_array().unwrap();
+    assert_eq!(analyses.len(), 1);
+    assert_eq!(analyses[0]["entry"], 2089020);
+    assert_eq!(analyses[0]["base_form"], "だ");
+    assert!(analyses[0].get("reading_matched").is_none());
+    assert_eq!(ja_nai["entry"], 2089020);
+
+    // でしょ is the real entry でしょう (1008420); v1 names だ as its root
+    // without finding the form, which v2 flags.
+    let value = render_limit_5("血が栄養って わけじゃないでしょ");
+    let desho = word_token(&value, "でしょ");
+    assert_eq!(desho["entry"], 1008420);
+    assert_eq!(desho["conjugation"][0]["base_form"], "だ");
+    assert_eq!(desho["conjugation"][0]["reading_matched"], false);
+}
+
+#[test]
+fn counters_carry_no_conjugation_analyses() {
+    // v1 shows a counter's value and meanings, never conjugations, though
+    // 組 (1397450) also matches the stem of 組む.
+    let value = render_limit_5("あそこでは 2組に1組は離婚するのです");
+    let pair = word_token(&value, "2組");
+    assert_eq!(pair["entry"], 1397450);
+    assert_eq!(pair["counter"]["value"], "2");
+    assert!(pair.get("conjugation").is_none());
+    assert_entry_integrity(&value);
+}

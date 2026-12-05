@@ -210,7 +210,27 @@ collections joined by JMdict sequence number:
 
 Absent means empty: null/empty/false fields are omitted entirely. No
 positional arrays, no recursion, and no synthetic ids — every id is a real
-JMdict entry, with conjugated forms pointing at their dictionary root.
+JMdict entry; a conjugated form with no entry of its own points at its
+dictionary root.
+
+`v1` is canonical, and `v2` agrees with it word for word:
+
+- A token's `entry` is `v1`'s `seq` whenever that is a real dictionary entry
+  (one with senses), even where it also matches a conjugation: `よ` is the
+  particle `2029090`, not a form of `いい`; `続いて` is `2542450`, not `続く`.
+  That holds where `v1`'s id names the wrong word, too: ichiran's dictionary
+  build files a conjugated form under an existing entry with the same
+  spelling (`もらい`, a form of `貰う`, is stored as `2828389` `貰い` "tip").
+  Only a generated conjugation's id (no senses) gives way to the root of the
+  first analysis. Tied `alternatives` follow the same rule.
+- `conjugation` is `v1`'s `conj` list, one analysis per `via` chain, in the
+  same order. `base_form`/`base_reading` spell the root the way the text
+  conjugates it (`かじりついて` → `齧り付く`/`かじりつく`, not the entry's
+  first reading `かぶりつく`); `reading_matched: false` marks a root `v1`
+  couldn't find that way and named by its headword. Counters carry no
+  analyses.
+
+The `v2_v1_word_test` runner in `kaniran-audit` checks this over a corpus.
 
 ### Top-level object
 

@@ -6,6 +6,10 @@
 //! higher values fan sentences across worker threads to measure engine
 //! throughput scaling without the audit harness's per-row overhead.
 //!
+//! `--format v2` times the `v2` document instead, rendered as the server
+//! renders it by default (entries table and furigana included). Segmentation
+//! and the `v2` build are one call there, so it prints no phase split.
+//!
 //! Run with:
 //!   DATABASE_URL=memory://corpus/kaniran_ichiran_latest_2026_06_10.rkyv \
 //!   cargo run --profile profiling -p kaniran-audit --features rkyv \
@@ -49,6 +53,7 @@ use kaniran_core::core::methods::hepburn_traditional;
 use kaniran_core::core::methods::RomanizationMethod;
 use kaniran_core::core::romanize::{romanize_star_, RomanizeStarSegment};
 use kaniran_core::dict::word_info_str::word_info_gloss_json;
+use kaniran_core::serializers::{render, Format, V2Options};
 
 #[derive(Parser)]
 struct Args {
@@ -74,6 +79,10 @@ struct Args {
     /// aggregate across threads.
     #[arg(long, default_value_t = 1)]
     concurrency: usize,
+    /// Output to time: `v1` (the cli_full JSON, with a phase split) or `v2`
+    /// (the server's default `v2` document).
+    #[arg(long, default_value = "v1", value_parser = ["v1", "v2"])]
+    format: String,
 }
 
 /// Cumulative wall-clock split between the two pipeline halves.
@@ -127,6 +136,16 @@ fn full_json(
     }
     split.gloss += gloss_start.elapsed();
     Ok(Value::Array(top))
+}
+
+/// The `v2` document for one sentence, as the server renders it by default,
+/// at the cli_full beam width.
+fn v2_json(ctx: &KaniranContext, text: &str) -> Result<String, String> {
+    let method = KaniRomanizeMethod::Method(RomanizationMethod::TraditionalHepburn(
+        hepburn_traditional(),
+    ));
+    render(ctx, text, method, Format::V2, 5, V2Options::default())
+        .map_err(|error| error.to_string())
 }
 
 /// Stream the first `limit` sentences out of the parquet, reading only
@@ -319,10 +338,19 @@ fn main() {
                         if idx >= total {
                             break;
                         }
-                        match full_json(&ctx, &sentences[idx], &mut split) {
-                            Ok(value) => {
-                                std::hint::black_box(&value);
-                            }
+                        let outcome = if args.format == "v2" {
+                            v2_json(&ctx, &sentences[idx]).map(|document| {
+                                std::hint::black_box(&document);
+                            })
+                        } else {
+                            full_json(&ctx, &sentences[idx], &mut split)
+                                .map(|value| {
+                                    std::hint::black_box(&value);
+                                })
+                                .map_err(|error| error.to_string())
+                        };
+                        match outcome {
+                            Ok(()) => {}
                             Err(err) => {
                                 let seen = errors_atomic.fetch_add(1, Ordering::Relaxed);
                                 if seen < 10 {
@@ -370,13 +398,17 @@ fn main() {
     }
 
     eprintln!(
-        "\ndone: {} sentences in {:.1}s ({:.1}/s aggregate, {} thread(s)), errors={}",
+        "\ndone: {} {} sentences in {:.1}s ({:.1}/s aggregate, {} thread(s)), errors={}",
         total,
+        args.format,
         wall.as_secs_f64(),
         total as f64 / wall.as_secs_f64().max(1e-6),
         concurrency,
         errors,
     );
+    if args.format == "v2" {
+        return;
+    }
     // Phase times are summed across worker threads, so report each as a
     // share of total measured phase CPU (romanize + gloss) rather than of
     // wall — that ratio is thread-count-independent (~81/18).
