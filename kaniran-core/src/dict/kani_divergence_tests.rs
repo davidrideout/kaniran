@@ -526,3 +526,75 @@ fn honorific_kun_does_not_start_a_chunk() {
     let words = best_path_words("君が多くを 語る事は無いだろう... だが ジェフ君は 克服した... エリオットが─");
     assert_eq!(seqs_of_word(&words, "君"), vec![1247250]);
 }
+
+/// True when words spelled `expected` stand next to each other in `path`.
+fn has_text_run(path: &[(String, Option<i64>)], expected: &[&str]) -> bool {
+    path.windows(expected.len()).any(|window| {
+        window
+            .iter()
+            .zip(expected)
+            .all(|((text, _seq), expected_text)| text == expected_text)
+    })
+}
+
+/// A katakana run that the dictionary cannot read from end to end is one
+/// unknown word: the words inside it and at its edges are not picked out.
+#[test]
+fn katakana_run_with_an_unknown_piece_is_one_unknown_word() {
+    // ichiran: ミ (unknown) / ショー "show" / ン (unknown)
+    let path = best_path_text_and_seq("- ミショーンの案さ");
+    assert!(path.contains(&("ミショーン".to_string(), None)), "{path:?}");
+    assert!(has_run(&path, &[("の", 1469800), ("案", 1154770)]), "{path:?}");
+
+    // ichiran: メアリ "merely" / ー (unknown)
+    let path = best_path_text_and_seq("いいや メアリー 僕は心を決めたんだ");
+    assert!(path.contains(&("メアリー".to_string(), None)), "{path:?}");
+
+    // ichiran: ナビ / スコ (unknown) / カップ; the word at the edge goes
+    // into the unknown word too
+    let path = best_path_text_and_seq(
+        "しかし、ナビスコカップを勝ち上がったことによる過密日程やアマラオの負傷欠場によって、終盤には4連敗を喫してJ1昇格圏外へ追い込まれた。",
+    );
+    assert!(has_run(&path, &[("しかし", 1505990)]), "{path:?}");
+    assert_eq!(path[1], ("ナビスコカップ".to_string(), None), "{path:?}");
+    assert_eq!(path[2], ("を".to_string(), Some(2029010)), "{path:?}");
+
+    // ichiran: ヒッチ / コック "cook"
+    let path = best_path_text_and_seq(
+        "ヒッチコックも自身初の監督賞にノミネートされ、作品はほかにも9部門でノミネートされた。",
+    );
+    assert_eq!(path[0], ("ヒッチコック".to_string(), None), "{path:?}");
+    assert_eq!(path[1], ("も".to_string(), Some(2028940)), "{path:?}");
+}
+
+/// A katakana run that dictionary words cover from end to end stays as it
+/// is, and so does a word that takes in the run and more.
+#[test]
+fn katakana_run_that_words_cover_is_unchanged() {
+    // ソフトウェアドライバ is no entry; its two words are
+    let path = best_path_text_and_seq(
+        "コントローラはすべての主要な画像の獲得のパッケージとまた互換性があり、いろいろソフトウェアドライバおよびプログラミングの例と来ます。",
+    );
+    assert!(has_run(&path, &[("ソフトウェア", 1075510), ("ドライバ", 1088560)]), "{path:?}");
+
+    // サボ is no word; サボって is a form of サボる
+    let path = best_path_text_and_seq("いつも授業をサボって友人に代返を頼むような人は嫌いです。");
+    assert!(has_text_run(&path, &["授業", "を", "サボって", "友人"]), "{path:?}");
+
+    // a run that is an entry
+    let path = best_path_text_and_seq("私は彼のフランス語を日本語に通訳した。");
+    assert!(has_text_run(&path, &["の", "フランス語", "を"]), "{path:?}");
+}
+
+/// ー in front of a katakana word is a dash, not part of the word: the word
+/// after it is still read.
+#[test]
+fn dash_before_a_katakana_word_does_not_make_it_unknown() {
+    let path = best_path_text_and_seq("ースペインにいたとはな ー派手なスーツだな");
+    assert_eq!(path[0], ("ー".to_string(), None), "{path:?}");
+    assert_eq!(path[1], ("スペイン".to_string(), Some(1766800)), "{path:?}");
+
+    let path = best_path_text_and_seq("ーママでいいんじゃない?");
+    assert_eq!(path[0], ("ー".to_string(), None), "{path:?}");
+    assert_eq!(path[1], ("ママ".to_string(), Some(1129240)), "{path:?}");
+}

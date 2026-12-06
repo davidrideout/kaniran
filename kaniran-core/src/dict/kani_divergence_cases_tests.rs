@@ -131,6 +131,12 @@ fn b20_cases() {
     check_cases("B20");
 }
 
+/// A katakana run with an unread piece is one unknown word.
+#[test]
+fn b21_cases() {
+    check_cases("B21");
+}
+
 /// Rewrites the expected words of every case from the current output. Run
 /// it only after a deliberate change, then read the diff of the case file:
 /// `cargo test -p kaniran-core --lib -- --ignored write_divergence_cases`

@@ -1629,7 +1629,9 @@ mod simple_segment {
             ),
             ("人気のせいな", &["人気", "の", "せい", "な"]),
             ("コレはアレ", &["コレ", "は", "アレ"]),
-            ("アレハレ", &["アレ", GAP]),
+            // Not in ichiran, whose test expects アレ + unknown ハレ: a katakana
+            // run with an unread piece is one unknown word here.
+            ("アレハレ", &[GAP]),
             (
                 "上に文字があったり",
                 &["上", "に", "文字", "が", "あったり"],
