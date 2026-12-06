@@ -213,3 +213,279 @@ pub fn kani_explanatory_n(
     }
     Ok(word_info)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dict::path::{find_best_path, join_substring_words, PathElement};
+    use crate::dict::word_info::word_info_from_segment_list;
+
+    /// The segment lists of the best path for `chunk`, a stretch of a
+    /// sentence with no punctuation or spaces in it, at beam limit 5.
+    fn best_path_lists(chunk: &str) -> Vec<SegmentList> {
+        let ctx = crate::test_support::shared_ctx();
+        let mut lists = join_substring_words(&ctx, chunk).expect("join_substring_words");
+        let paths = find_best_path(&ctx, &mut lists, chunk.chars().count(), Some(5)).expect("find_best_path");
+        let (best_path, _score) = paths.into_iter().next().expect("at least one path");
+        best_path
+            .into_iter()
+            .filter_map(|element| match element {
+                PathElement::SegmentList(list) => Some(list),
+                PathElement::Synergy(_) => None,
+            })
+            .collect()
+    }
+
+    /// The text of `chunk` that `list` covers.
+    fn list_text(chunk: &str, list: &SegmentList) -> String {
+        chunk.chars().skip(list.start).take(list.end - list.start).collect()
+    }
+
+    /// The position in `lists` of the `occurrence`-th word spelled `word`
+    /// (0 = first).
+    fn index_of(chunk: &str, lists: &[SegmentList], word: &str, occurrence: usize) -> usize {
+        lists
+            .iter()
+            .enumerate()
+            .filter(|(_position, list)| list_text(chunk, list) == word)
+            .map(|(position, _list)| position)
+            .nth(occurrence)
+            .unwrap_or_else(|| {
+                let words: Vec<String> = lists.iter().map(|list| list_text(chunk, list)).collect();
+                panic!("no word {word:?} number {occurrence} in {words:?}")
+            })
+    }
+
+    /// [`list_end`] of the word spelled `word` on the best path of `chunk`.
+    fn end_of(chunk: &str, word: &str) -> WordEnd {
+        let ctx = crate::test_support::shared_ctx();
+        let lists = best_path_lists(chunk);
+        let position = index_of(chunk, &lists, word, 0);
+        list_end(&ctx, &lists[position]).expect("list_end")
+    }
+
+    /// [`n_is_no`] for the `occurrence`-th ん on the best path of `chunk`.
+    fn nth_n_is_no(chunk: &str, occurrence: usize) -> bool {
+        let ctx = crate::test_support::shared_ctx();
+        let lists = best_path_lists(chunk);
+        let references: Vec<&SegmentList> = lists.iter().collect();
+        let position = index_of(chunk, &lists, "ん", occurrence);
+        let rest: String = chunk.chars().skip(lists[position].end).collect();
+        n_is_no(&ctx, &references, position, &rest).expect("n_is_no")
+    }
+
+    fn empty_list(start: usize, end: usize) -> SegmentList {
+        SegmentList { segments: Vec::new(), start, end, top: None, matches: 0 }
+    }
+
+    #[test]
+    fn verb_tags_exclude_the_noun_and_transitivity_tags() {
+        for tag in ["v1", "v5r", "v5k-s", "vk", "vs-i", "vs-s", "vz"] {
+            assert!(kani_is_verb_tag(tag), "{tag}");
+        }
+        for tag in ["vs", "vt", "vi", "n", "adj-i", "adv", "exp", ""] {
+            assert!(!kani_is_verb_tag(tag), "{tag}");
+        }
+    }
+
+    #[test]
+    fn predicate_tags_are_verbs_and_i_adjectives() {
+        for tag in ["adj-i", "adj-ix", "aux-adj", "v1", "v5u", "vk"] {
+            assert!(is_predicate_tag(tag), "{tag}");
+        }
+        for tag in ["adj-na", "adj-no", "adj-pn", "adj-f", "aux", "aux-v", "n", "vs", "vt", "vi", "prt"] {
+            assert!(!is_predicate_tag(tag), "{tag}");
+        }
+    }
+
+    #[test]
+    fn copula_starts_cover_da_de_ja_and_leave_out_jan() {
+        for rest in ["だ", "だよ", "だろう", "だけど", "です", "でしょう", "で", "じゃない", "じゃ", "ぢゃない"] {
+            assert!(starts_with_copula(rest), "{rest}");
+        }
+        for rest in ["じゃん", "じゃんか", "の", "のか", "か", "ば", "なはれ", ""] {
+            assert!(!starts_with_copula(rest), "{rest}");
+        }
+    }
+
+    #[test]
+    fn left_of_is_the_previous_list_only_when_it_touches() {
+        let first = empty_list(0, 2);
+        let touching = empty_list(2, 3);
+        let after_a_hole = empty_list(5, 6);
+        let lists = [&first, &touching, &after_a_hole];
+        assert!(left_of(&lists, 0).is_none());
+        assert_eq!(left_of(&lists, 1).map(|list| (list.start, list.end)), Some((0, 2)));
+        // unknown text at 3-5 separates the two
+        assert!(left_of(&lists, 2).is_none());
+    }
+
+    #[test]
+    fn list_has_seq_looks_at_every_segment_of_the_list() {
+        // 決まって is tied between the adverb (1951150) and the て form of 決まる
+        let chunk = "見たからに決まってんじゃん";
+        let lists = best_path_lists(chunk);
+        let kimatte = &lists[index_of(chunk, &lists, "決まって", 0)];
+        assert!(kimatte.segments.len() >= 2, "{}", kimatte.segments.len());
+        assert!(list_has_seq(kimatte, &[1951150]));
+        assert!(!list_has_seq(kimatte, &[KANI_NA_SEQ]));
+        assert!(!list_has_seq(kimatte, &[]));
+    }
+
+    #[test]
+    fn plain_verb_and_adjective_forms_end_plain() {
+        // past
+        assert_eq!(end_of("屋上から星を眺めたんだ", "眺めた"), WordEnd::Plain);
+        // negative non-past
+        assert_eq!(end_of("本当に知らないんだ", "知らない"), WordEnd::Plain);
+        // polite non-past
+        assert_eq!(end_of("このまま絶好調で行きますんで", "行きます"), WordEnd::Plain);
+        // dictionary-form verb
+        assert_eq!(end_of("この線の終点まで行くんだよ", "行く"), WordEnd::Plain);
+        // dictionary-form い-adjective
+        assert_eq!(end_of("母は毎日とても忙しいんです", "忙しい"), WordEnd::Plain);
+        // potential
+        assert_eq!(end_of("強気になれないんだよねと子から聞いていたから", "なれない"), WordEnd::Plain);
+    }
+
+    #[test]
+    fn compounds_end_as_their_last_word_does() {
+        // 話して + いた
+        assert_eq!(end_of("話してたっていうんだ", "話してた"), WordEnd::Plain);
+        // 無理 + しなくて + もいい
+        assert_eq!(end_of("そなんに無理しなくてもいいんじゃない", "無理しなくてもいい"), WordEnd::Plain);
+        // 見て + いられ: a continuative
+        assert_eq!(end_of("恥ずかしくて見てられん", "見てられ"), WordEnd::Other);
+    }
+
+    #[test]
+    fn set_phrases_that_end_in_a_plain_form_end_plain() {
+        // っていう [conj]
+        assert_eq!(end_of("話してたっていうんだ", "っていう"), WordEnd::Plain);
+        // 変わった [adj-f]
+        assert_eq!(end_of("世界は変わったんだ", "変わった"), WordEnd::Plain);
+        // 安くつく [exp,v5k]
+        assert_eq!(end_of("結果的には安くつくんじゃないかと思うんですよね", "安くつく"), WordEnd::Plain);
+        // すべく [exp,conj] ends in く; what keeps the ん after it is the ば
+        // that follows (see n_before_ba_is_not_no)
+        assert_eq!(end_of("罪すべくんば罪せよと", "すべく"), WordEnd::Plain);
+    }
+
+    #[test]
+    fn te_forms_end_te_and_a_tie_takes_the_te_reading() {
+        assert_eq!(end_of("僕今隠れてんだ", "隠れて"), WordEnd::Te);
+        assert_eq!(end_of("知ってんの", "知って"), WordEnd::Te);
+        // adverb 決まって OR て form of 決まる
+        assert_eq!(end_of("見たからに決まってんじゃん", "決まって"), WordEnd::Te);
+    }
+
+    #[test]
+    fn nouns_particles_counters_and_pronouns_end_other() {
+        assert_eq!(end_of("私たちは科学者なんだ", "科学者"), WordEnd::Other);
+        assert_eq!(end_of("私たちは科学者なんだ", "な"), WordEnd::Other);
+        assert_eq!(end_of("3分しかないわ", "3分"), WordEnd::Other);
+        assert_eq!(end_of("詳細記事はこちらん", "こちら"), WordEnd::Other);
+    }
+
+    #[test]
+    fn n_after_a_plain_form_is_no() {
+        assert!(nth_n_is_no("屋上から星を眺めたんだ", 0));
+        assert!(nth_n_is_no("母は毎日とても忙しいんです", 0));
+        assert!(nth_n_is_no("このまま絶好調で行きますんで", 0));
+        // both ん of one chunk
+        assert!(nth_n_is_no("結果的には安くつくんじゃないかと思うんですよね", 0));
+        assert!(nth_n_is_no("結果的には安くつくんじゃないかと思うんですよね", 1));
+    }
+
+    #[test]
+    fn n_before_ba_is_not_no() {
+        // すべく ends Plain; the ば after ん decides
+        assert!(!nth_n_is_no("罪すべくんば罪せよと", 0));
+    }
+
+    #[test]
+    fn n_after_noun_plus_na_is_no() {
+        assert!(nth_n_is_no("私たちは科学者なんだ", 0));
+        // トム is unknown text, so nothing touches な on its left
+        assert!(nth_n_is_no("昨日メアリーにキスしたのはトムなんだ", 0));
+    }
+
+    #[test]
+    fn n_after_na_that_starts_the_chunk_or_follows_a_particle_is_not_no() {
+        assert!(!nth_n_is_no("なんだ", 0));
+        assert!(!nth_n_is_no("これはなんでしょう", 0));
+    }
+
+    #[test]
+    fn n_after_a_te_form_is_no_only_before_the_copula() {
+        assert!(nth_n_is_no("僕今隠れてんだ", 0));
+        // の follows
+        assert!(!nth_n_is_no("知ってんの", 0));
+        // じゃん follows
+        assert!(!nth_n_is_no("見たからに決まってんじゃん", 0));
+    }
+
+    #[test]
+    fn n_after_any_other_word_or_at_the_start_is_not_no() {
+        // after a pronoun
+        assert!(!nth_n_is_no("詳細記事はこちらん", 0));
+        // negative ん after a continuative
+        assert!(!nth_n_is_no("恥ずかしくて見てられん", 0));
+        // じゃ + ん: the second ん of the chunk
+        assert!(!nth_n_is_no("見たからに決まってんじゃん", 1));
+        // ず is unknown text, so ん is the first word of the path
+        assert!(!nth_n_is_no("ずん", 0));
+    }
+
+    /// The word info of the first ん on the best path of `chunk`, before and
+    /// after [`kani_explanatory_n`].
+    fn relabelled(chunk: &str, edit: impl FnOnce(&mut WordInfo)) -> (WordInfo, WordInfo) {
+        let ctx = crate::test_support::shared_ctx();
+        let lists = best_path_lists(chunk);
+        let references: Vec<&SegmentList> = lists.iter().collect();
+        let position = index_of(chunk, &lists, "ん", 0);
+        let mut before = word_info_from_segment_list(&ctx, &lists[position]).expect("word info");
+        edit(&mut before);
+        let after = kani_explanatory_n(&ctx, chunk, &references, position, before.clone()).expect("relabel");
+        (before, after)
+    }
+
+    #[test]
+    fn relabel_changes_the_entry_and_keeps_text_reading_and_score() {
+        let (before, after) = relabelled("屋上から星を眺めたんだ", |_| ());
+        assert_eq!(before.seq, Some(WordInfoSeq::Single(KANI_N_SEQ)));
+        assert_eq!(before.true_text.as_deref(), Some("ん"));
+        assert_eq!(after.seq, Some(WordInfoSeq::Single(KANI_NO_SEQ)));
+        assert_eq!(after.true_text.as_deref(), Some("の"));
+        assert_eq!(after.text, "ん");
+        assert_eq!(format!("{:?}", after.kana), format!("{:?}", before.kana));
+        assert_eq!(after.score, before.score);
+        assert_eq!((after.start, after.end), (before.start, before.end));
+    }
+
+    #[test]
+    fn relabel_leaves_n_alone_where_it_is_not_no() {
+        let (before, after) = relabelled("知ってんの", |_| ());
+        assert_eq!(before.seq, Some(WordInfoSeq::Single(KANI_N_SEQ)));
+        assert_eq!(after.seq, before.seq);
+        assert_eq!(after.true_text, before.true_text);
+    }
+
+    #[test]
+    fn relabel_skips_tied_words_other_spellings_and_other_entries() {
+        // each of these stands where the relabel would otherwise apply
+        let (before, after) = relabelled("屋上から星を眺めたんだ", |word| word.alternative = true);
+        assert_eq!(after.seq, Some(WordInfoSeq::Single(KANI_N_SEQ)));
+        assert_eq!(after.true_text, before.true_text);
+
+        let (before, after) = relabelled("屋上から星を眺めたんだ", |word| word.text = "うん".to_string());
+        assert_eq!(after.seq, Some(WordInfoSeq::Single(KANI_N_SEQ)));
+        assert_eq!(after.true_text, before.true_text);
+
+        let (before, after) = relabelled("屋上から星を眺めたんだ", |word| {
+            word.seq = Some(WordInfoSeq::Single(2849370));
+        });
+        assert_eq!(after.seq, Some(WordInfoSeq::Single(2849370)));
+        assert_eq!(after.true_text, before.true_text);
+    }
+}

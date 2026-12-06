@@ -3955,3 +3955,692 @@ mod segfilter_mononi {
         assert_eq!(result[0].1.segments.len(), 1);
     }
 }
+
+/// Rules that are not in ichiran: the unknown-text exception of five "must
+/// not follow" rules, and the four filters for ものの, the particle もの,
+/// one-kana words lengthened with ー, and らしい after the plural ら.
+mod kani_rules {
+    use crate::dict::conj::ConjData;
+    use crate::dict::dao::{ConjProp, KanaText, SimpleText};
+    use crate::dict::grammar::segfilter::*;
+    use crate::dict::kani_word::KaniWordDispatchEnum;
+    use crate::dict::kani_word_cover::KaniWordCover;
+    use crate::dict::path::SegmentList;
+    use crate::dict::scoring::score::{KaniScoreInfo, KaniSegmentInfo, KaniSplitInfo, Segment};
+    use crate::dict::text_classes::{CompoundText, ScoreMod};
+
+    type Splits = Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>>;
+
+    /// One candidate word of a segment list. A conjugated form carries the
+    /// entry id of its dictionary form here; the ids of the forms
+    /// themselves change with every archive build.
+    ///
+    /// Candidate {
+    ///     text: "関係者ら",
+    ///     seq: 1215850,
+    ///     tags: &["n"],
+    ///     conj_types: &[],
+    ///     compound_end: Some(("ら", 2067770)),   // last part of a compound
+    /// }
+    #[derive(Clone, Copy)]
+    struct Candidate {
+        text: &'static str,
+        seq: i32,
+        tags: &'static [&'static str],
+        conj_types: &'static [i32],
+        compound_end: Option<(&'static str, i32)>,
+    }
+
+    /// A word with an entry and nothing else.
+    const fn word(text: &'static str, seq: i32) -> Candidate {
+        Candidate { text, seq, tags: &[], conj_types: &[], compound_end: None }
+    }
+
+    /// A noun entry.
+    const fn noun(text: &'static str, seq: i32) -> Candidate {
+        Candidate { text, seq, tags: &["n"], conj_types: &[], compound_end: None }
+    }
+
+    /// Some word no rule knows.
+    const OTHER: Candidate = word("x", 999);
+
+    fn kana(text: &str, seq: i32) -> KaniWordDispatchEnum {
+        KaniWordDispatchEnum::Kana(KanaText {
+            id: 0,
+            seq,
+            text: text.to_string().into(),
+            ord: 0,
+            common: None,
+            common_tags: String::new().into(),
+            conjugate_p: false,
+            nokanji: false,
+            best_kanji: None,
+            state: SimpleText::default(),
+        })
+    }
+
+    fn segment(start: usize, end: usize, candidate: &Candidate) -> Segment {
+        let word = match candidate.compound_end {
+            None => kana(candidate.text, candidate.seq),
+            Some((end_text, end_seq)) => {
+                let head_length = candidate.text.len() - end_text.len();
+                let words = vec![
+                    kana(&candidate.text[..head_length], candidate.seq),
+                    kana(end_text, end_seq),
+                ];
+                KaniWordDispatchEnum::Compound(CompoundText {
+                    text: candidate.text.to_string(),
+                    kana: candidate.text.to_string(),
+                    primary: Box::new(words[0].clone()),
+                    words,
+                    score_base: None,
+                    score_mod: ScoreMod::Single(0),
+                })
+            }
+        };
+        let conj = candidate
+            .conj_types
+            .iter()
+            .map(|conj_type| ConjData {
+                seq: None,
+                from: None,
+                via: None,
+                prop: Some(ConjProp {
+                    id: 0,
+                    conj_id: 0,
+                    conj_type: *conj_type,
+                    pos: String::new(),
+                    neg: None,
+                    fml: None,
+                }),
+                src_map: vec![],
+            })
+            .collect();
+        Segment {
+            start,
+            end,
+            word,
+            score: None,
+            info: Some(KaniSegmentInfo {
+                posi: candidate.tags.iter().map(|tag| tag.to_string()).collect(),
+                seq_set: vec![candidate.seq],
+                conj,
+                common: None,
+                score_info: KaniScoreInfo {
+                    prop_score: 0,
+                    kanji_break: vec![],
+                    use_length_bonus: 0,
+                    split_info: KaniSplitInfo::None,
+                },
+                kpcl: (false, false, false, false),
+            }),
+            top: None,
+            text: None,
+        }
+    }
+
+    /// A segment list at `start`-`end`. `cover` holds the (start, end) of
+    /// every word of the chunk, as the path search attaches it; `None` is a
+    /// list outside the path search.
+    fn list(
+        start: usize,
+        end: usize,
+        candidates: &[Candidate],
+        cover: Option<&[(usize, usize)]>,
+    ) -> Arc<KaniLiteSegmentList> {
+        let mut lite = KaniLiteSegmentList::from_segment_list(&SegmentList {
+            segments: candidates
+                .iter()
+                .map(|candidate| Arc::new(segment(start, end, candidate)))
+                .collect(),
+            start,
+            end,
+            top: None,
+            matches: 0,
+        });
+        lite.word_cover = cover.map(|words| Arc::new(KaniWordCover::new(words.iter().copied(), 8)));
+        Arc::new(lite)
+    }
+
+    /// One lite segment of `candidate`.
+    fn lite(candidate: &Candidate) -> Arc<KaniLiteSegment> {
+        Arc::clone(&list(0, 1, &[*candidate], None).segments[0])
+    }
+
+    /// The entry ids left on the right side of each pair of `splits`.
+    fn right_seqs(splits: &Splits) -> Vec<Vec<i32>> {
+        splits
+            .as_ref()
+            .expect("the rule rewrote the pair")
+            .iter()
+            .map(|(_left, right)| right.segments.iter().map(|segment| segment.seq_set[0]).collect())
+            .collect()
+    }
+
+    /// The entry ids left on the left side of each pair of `splits`.
+    fn left_seqs(splits: &Splits) -> Vec<Vec<i32>> {
+        splits
+            .as_ref()
+            .expect("the rule rewrote the pair")
+            .iter()
+            .map(|(left, _right)| {
+                left.as_ref()
+                    .map(|left| left.segments.iter().map(|segment| segment.seq_set[0]).collect())
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
+    mod must_not_follow {
+        use super::*;
+
+        /// The five rules with the unknown-text exception.
+        ///
+        /// MustNotFollow {
+        ///     name: "dashi",
+        ///     rule: segfilter_dashi,
+        ///     right: word("する", 1157170),   // the word the rule can drop
+        ///     blocker: word("だ", 2089020),   // the word it must not follow
+        ///     keeps_first_word: true,          // ichiran keeps `right` with nothing before it
+        /// }
+        struct MustNotFollow {
+            name: &'static str,
+            rule: SegFilter,
+            right: Candidate,
+            blocker: Candidate,
+            keeps_first_word: bool,
+        }
+
+        const RULES: &[MustNotFollow] = &[
+            MustNotFollow {
+                name: "dashi",
+                rule: segfilter_dashi,
+                right: word("する", 1157170),
+                blocker: word("だ", 2089020),
+                keeps_first_word: true,
+            },
+            MustNotFollow {
+                name: "totte",
+                rule: segfilter_totte,
+                right: word("って", 2086960),
+                blocker: word("と", 1008490),
+                keeps_first_word: true,
+            },
+            MustNotFollow {
+                name: "janai",
+                rule: segfilter_janai,
+                right: word("ない", 1529520),
+                blocker: Candidate {
+                    text: "では",
+                    seq: 2028980,
+                    tags: &[],
+                    conj_types: &[],
+                    compound_end: Some(("は", 2028920)),
+                },
+                keeps_first_word: true,
+            },
+            MustNotFollow {
+                name: "toomou",
+                rule: segfilter_toomou,
+                right: word("思う", 1589350),
+                blocker: word("何だと", 2837117),
+                keeps_first_word: true,
+            },
+            MustNotFollow {
+                name: "honorific",
+                rule: segfilter_honorific,
+                right: word("君", 1247260),
+                blocker: word("は", 2028920),
+                keeps_first_word: false,
+            },
+        ];
+
+        /// 0-1 a word, 1-2 nothing, 2-3 the right word.
+        const HOLE_AT_1: &[(usize, usize)] = &[(0, 1), (2, 3)];
+        /// 0-1, 1-2 and 2-3 are all words.
+        const NO_HOLE: &[(usize, usize)] = &[(0, 1), (1, 2), (2, 3)];
+        /// 0-2 nothing, 2-3 the right word.
+        const HOLE_AT_0: &[(usize, usize)] = &[(2, 3)];
+
+        #[test]
+        fn word_after_unknown_text_is_kept() {
+            for case in RULES {
+                let left = list(0, 1, &[OTHER], Some(HOLE_AT_1));
+                let right = list(2, 3, &[case.right, OTHER], Some(HOLE_AT_1));
+                assert!((case.rule)(Some(&left), &right).is_none(), "{}", case.name);
+            }
+        }
+
+        /// The path skipped a word at 1-2: no unknown text, so the right
+        /// word is dropped as in ichiran.
+        #[test]
+        fn word_after_skipped_words_is_dropped() {
+            for case in RULES {
+                let left = list(0, 1, &[OTHER], Some(NO_HOLE));
+                let right = list(2, 3, &[case.right, OTHER], Some(NO_HOLE));
+                let splits = (case.rule)(Some(&left), &right);
+                assert_eq!(right_seqs(&splits), vec![vec![OTHER.seq]], "{}", case.name);
+                assert_eq!(left_seqs(&splits), vec![vec![OTHER.seq]], "{}", case.name);
+
+                // nothing else to keep on the right: the pair goes
+                let right = list(2, 3, &[case.right], Some(NO_HOLE));
+                let splits = (case.rule)(Some(&left), &right);
+                assert_eq!(splits.map(|pairs| pairs.len()), Some(0), "{}", case.name);
+            }
+        }
+
+        #[test]
+        fn word_after_unknown_text_that_starts_the_chunk_is_kept() {
+            for case in RULES {
+                let right = list(2, 3, &[case.right, OTHER], Some(HOLE_AT_0));
+                assert!((case.rule)(None, &right).is_none(), "{}", case.name);
+            }
+        }
+
+        /// Words cover 0-2 and the path skipped them: the right word is the
+        /// first on the path, and each rule does what it does in ichiran.
+        #[test]
+        fn first_word_after_skipped_words_follows_ichiran() {
+            for case in RULES {
+                let cover: &[(usize, usize)] = &[(0, 2), (2, 3)];
+                let right = list(2, 3, &[case.right, OTHER], Some(cover));
+                let splits = (case.rule)(None, &right);
+                if case.keeps_first_word {
+                    assert!(splits.is_none(), "{}", case.name);
+                } else {
+                    assert_eq!(right_seqs(&splits), vec![vec![OTHER.seq]], "{}", case.name);
+                }
+            }
+        }
+
+        #[test]
+        fn first_word_of_the_chunk_follows_ichiran() {
+            for case in RULES {
+                let cover: &[(usize, usize)] = &[(0, 1)];
+                let right = list(0, 1, &[case.right, OTHER], Some(cover));
+                let splits = (case.rule)(None, &right);
+                if case.keeps_first_word {
+                    assert!(splits.is_none(), "{}", case.name);
+                } else {
+                    assert_eq!(right_seqs(&splits), vec![vec![OTHER.seq]], "{}", case.name);
+                }
+            }
+        }
+
+        /// Right after the word it must not follow, the right word is
+        /// dropped, with a cover table attached as in the path search.
+        #[test]
+        fn word_right_after_its_blocker_is_dropped() {
+            for case in RULES {
+                let cover: &[(usize, usize)] = &[(0, 2), (2, 3)];
+                let left = list(0, 2, &[case.blocker], Some(cover));
+                let right = list(2, 3, &[case.right, OTHER], Some(cover));
+                let splits = (case.rule)(Some(&left), &right);
+                assert_eq!(right_seqs(&splits), vec![vec![OTHER.seq]], "{}", case.name);
+            }
+        }
+
+        #[test]
+        fn word_right_after_any_other_word_is_kept() {
+            for case in RULES {
+                let cover: &[(usize, usize)] = &[(0, 2), (2, 3)];
+                let left = list(0, 2, &[OTHER], Some(cover));
+                let right = list(2, 3, &[case.right, OTHER], Some(cover));
+                assert!((case.rule)(Some(&left), &right).is_none(), "{}", case.name);
+            }
+        }
+
+        /// A list built outside the path search has no cover table; any gap
+        /// before it counts as unknown text.
+        #[test]
+        fn without_a_cover_table_a_gap_is_unknown_text() {
+            for case in RULES {
+                let left = list(0, 1, &[OTHER], None);
+                let right = list(2, 3, &[case.right, OTHER], None);
+                assert!((case.rule)(Some(&left), &right).is_none(), "{}", case.name);
+            }
+        }
+
+        /// The rules without the exception still drop their word after
+        /// unknown text: ん (segfilter-n) and のに after も (segfilter-mononi).
+        #[test]
+        fn rules_without_the_exception_drop_after_unknown_text() {
+            let left = list(0, 1, &[OTHER], Some(HOLE_AT_1));
+            let right = list(2, 3, &[word("ん", 2139720), OTHER], Some(HOLE_AT_1));
+            let splits = segfilter_n(Some(&left), &right);
+            assert_eq!(right_seqs(&splits), vec![vec![OTHER.seq]]);
+
+            let right = list(2, 3, &[word("のに", 1009980), OTHER], Some(HOLE_AT_1));
+            let splits = segfilter_mononi(Some(&left), &right);
+            assert_eq!(right_seqs(&splits), vec![vec![OTHER.seq]]);
+        }
+    }
+
+    mod mono_no {
+        use super::*;
+
+        const MONO_NO: Candidate = word("ものの", 2029030);
+        const NEKOMIMI: Candidate = noun("猫耳", 2466380);
+        /// 違う, as in 年度によって違うものの
+        const CHIGAU: Candidate = Candidate {
+            text: "違う",
+            seq: 1158880,
+            tags: &["v5u", "vi"],
+            conj_types: &[],
+            compound_end: None,
+        };
+        /// 成功 + した, as in 成功したものの
+        const SEIKOU_SHITA: Candidate = Candidate {
+            text: "成功した",
+            seq: 1375690,
+            tags: &["n"],
+            conj_types: &[],
+            compound_end: Some(("した", 1157170)),
+        };
+        /// 遊び: a noun entry that is also the continuative of 遊ぶ.
+        const ASOBI: Candidate = Candidate {
+            text: "遊び",
+            seq: 1542070,
+            tags: &["n"],
+            conj_types: &[13],
+            compound_end: None,
+        };
+
+        #[test]
+        fn bare_noun_has_a_noun_tag_and_is_no_form_or_compound() {
+            assert!(kani_is_bare_noun(&lite(&NEKOMIMI)));
+            assert!(kani_is_bare_noun(&lite(&Candidate {
+                text: "有名",
+                seq: 1541620,
+                tags: &["adj-na"],
+                conj_types: &[],
+                compound_end: None,
+            })));
+            // a noun that carries a conjugation
+            assert!(!kani_is_bare_noun(&lite(&ASOBI)));
+            // a compound
+            assert!(!kani_is_bare_noun(&lite(&SEIKOU_SHITA)));
+            // no noun tag
+            assert!(!kani_is_bare_noun(&lite(&CHIGAU)));
+            assert!(!kani_is_bare_noun(&lite(&OTHER)));
+        }
+
+        #[test]
+        fn mono_no_after_a_verb_a_compound_or_a_conjugated_noun_is_kept() {
+            for candidate in [CHIGAU, SEIKOU_SHITA, ASOBI] {
+                let left = list(0, 2, &[candidate], None);
+                let right = list(2, 5, &[MONO_NO], None);
+                assert!(kani_segfilter_mono_no(Some(&left), &right).is_none(), "{}", candidate.text);
+            }
+        }
+
+        #[test]
+        fn mono_no_after_a_bare_noun_is_dropped() {
+            let left = list(0, 2, &[NEKOMIMI], None);
+            let right = list(2, 5, &[MONO_NO, OTHER], None);
+            let splits = kani_segfilter_mono_no(Some(&left), &right);
+            assert_eq!(right_seqs(&splits), vec![vec![OTHER.seq]]);
+        }
+
+        /// The left side is tied between a bare noun and a verb: ものの
+        /// stays only with the verb.
+        #[test]
+        fn mono_no_is_paired_with_the_left_words_that_allow_it() {
+            let left = list(0, 2, &[NEKOMIMI, CHIGAU], None);
+            let right = list(2, 5, &[MONO_NO, OTHER], None);
+            let splits = kani_segfilter_mono_no(Some(&left), &right);
+            assert_eq!(left_seqs(&splits), vec![vec![CHIGAU.seq], vec![NEKOMIMI.seq, CHIGAU.seq]]);
+            assert_eq!(right_seqs(&splits), vec![vec![MONO_NO.seq], vec![OTHER.seq]]);
+        }
+
+        #[test]
+        fn mono_no_with_nothing_or_a_gap_before_it_is_dropped() {
+            let right = list(0, 3, &[MONO_NO, OTHER], None);
+            assert_eq!(right_seqs(&kani_segfilter_mono_no(None, &right)), vec![vec![OTHER.seq]]);
+
+            let left = list(0, 2, &[CHIGAU], None);
+            let right = list(3, 6, &[MONO_NO, OTHER], None);
+            assert_eq!(right_seqs(&kani_segfilter_mono_no(Some(&left), &right)), vec![vec![OTHER.seq]]);
+        }
+
+        #[test]
+        fn other_words_pass_the_mono_no_rule() {
+            let left = list(0, 2, &[NEKOMIMI], None);
+            let right = list(2, 4, &[noun("もの", 1502390)], None);
+            assert!(kani_segfilter_mono_no(Some(&left), &right).is_none());
+        }
+    }
+
+    mod mono_particle {
+        use super::*;
+
+        const MONO_PARTICLE: Candidate = word("もの", 2780660);
+        const MONO_NOUN: Candidate = noun("もの", 1502390);
+        const DA: Candidate = word("だ", 2089020);
+
+        #[test]
+        fn copula_and_polite_endings_are_recognised() {
+            for candidate in [
+                DA,
+                word("んだ", 2849387),
+                word("なんだ", 2140410),
+                word("です", 1628500),
+                word("なんです", 2683060),
+                word("あります", 1296400),
+                word("ありません", 1296400),
+            ] {
+                assert!(kani_ends_in_copula_or_polite_form(&lite(&candidate)), "{}", candidate.text);
+            }
+            for candidate in [
+                word("遊んだ", 1542160),   // a past form that ends in だ
+                word("だった", 2819970),
+                word("大統領", 1414650),
+                word("ない", 1529520),
+                MONO_NOUN,
+            ] {
+                assert!(!kani_ends_in_copula_or_polite_form(&lite(&candidate)), "{}", candidate.text);
+            }
+        }
+
+        #[test]
+        fn particle_after_a_copula_is_kept() {
+            let left = list(0, 1, &[DA], None);
+            let right = list(1, 3, &[MONO_PARTICLE, MONO_NOUN], None);
+            assert!(kani_segfilter_mono_particle(Some(&left), &right).is_none());
+        }
+
+        /// 単行本化 + の + もの
+        #[test]
+        fn particle_after_any_other_word_is_dropped_and_the_noun_stays() {
+            let left = list(0, 1, &[word("の", 1469800)], None);
+            let right = list(1, 3, &[MONO_PARTICLE, MONO_NOUN], None);
+            let splits = kani_segfilter_mono_particle(Some(&left), &right);
+            assert_eq!(right_seqs(&splits), vec![vec![MONO_NOUN.seq]]);
+        }
+
+        #[test]
+        fn particle_with_nothing_or_a_gap_before_it_is_dropped() {
+            let right = list(0, 2, &[MONO_PARTICLE, MONO_NOUN], None);
+            assert_eq!(right_seqs(&kani_segfilter_mono_particle(None, &right)), vec![vec![MONO_NOUN.seq]]);
+
+            let left = list(0, 1, &[DA], None);
+            let right = list(2, 4, &[MONO_PARTICLE, MONO_NOUN], None);
+            assert_eq!(
+                right_seqs(&kani_segfilter_mono_particle(Some(&left), &right)),
+                vec![vec![MONO_NOUN.seq]]
+            );
+        }
+
+        /// The もん spelling of the same entry is not touched.
+        #[test]
+        fn mon_spelling_passes_the_rule() {
+            let left = list(0, 4, &[word("知らない", 1420470)], None);
+            let right = list(4, 6, &[word("もん", 2780660)], None);
+            assert!(kani_segfilter_mono_particle(Some(&left), &right).is_none());
+        }
+
+        #[test]
+        fn noun_mono_passes_the_rule() {
+            let left = list(0, 1, &[word("の", 1469800)], None);
+            let right = list(1, 3, &[MONO_NOUN], None);
+            assert!(kani_segfilter_mono_particle(Some(&left), &right).is_none());
+        }
+    }
+
+    mod short_long_vowel_word {
+        use super::*;
+
+        const AA: Candidate = word("あー", 1565440);
+        const NEE_PARTICLE: Candidate = word("ねー", 2029080);
+
+        #[test]
+        fn one_hiragana_plus_long_vowel_marks_is_a_short_long_vowel_word() {
+            for candidate in [
+                AA,
+                word("えー", 1001140),
+                word("はー", 2069620),
+                word("もー", 1012480),
+                word("あーー", 1565440),
+            ] {
+                assert!(kani_is_short_long_vowel_word(&lite(&candidate)), "{}", candidate.text);
+            }
+            for candidate in [
+                NEE_PARTICLE,
+                word("ねー", 2841117),   // colloquial ない
+                word("なー", 2029110),
+                word("よー", 2853599),
+                word("うーん", 2002400),
+                word("おーい", 2853873),
+                word("アー", 1565440),   // katakana
+                word("あ", 999),
+                word("ー", 999),
+                word("あーあ", 2205270),
+            ] {
+                assert!(!kani_is_short_long_vowel_word(&lite(&candidate)), "{}", candidate.text);
+            }
+        }
+
+        #[test]
+        fn short_long_vowel_word_that_starts_the_chunk_is_kept() {
+            let right = list(0, 2, &[AA], None);
+            assert!(kani_segfilter_short_long_vowel_word(None, &right).is_none());
+        }
+
+        /// 作曲家 + は + ー: はー right after 作曲家
+        #[test]
+        fn short_long_vowel_word_after_a_word_is_dropped() {
+            let left = list(0, 3, &[noun("作曲家", 1297660)], None);
+            let right = list(3, 5, &[word("はー", 2069620), OTHER], None);
+            let splits = kani_segfilter_short_long_vowel_word(Some(&left), &right);
+            assert_eq!(right_seqs(&splits), vec![vec![OTHER.seq]]);
+
+            let right = list(3, 5, &[word("はー", 2069620)], None);
+            let splits = kani_segfilter_short_long_vowel_word(Some(&left), &right);
+            assert_eq!(splits.map(|pairs| pairs.len()), Some(0));
+        }
+
+        #[test]
+        fn short_long_vowel_word_after_unknown_text_is_dropped() {
+            // unknown text at 0-2, nothing on the path before the word
+            let right = list(2, 4, &[AA, OTHER], None);
+            assert_eq!(
+                right_seqs(&kani_segfilter_short_long_vowel_word(None, &right)),
+                vec![vec![OTHER.seq]]
+            );
+            // a word, unknown text, then the word
+            let left = list(0, 1, &[OTHER], None);
+            let right = list(3, 5, &[AA, OTHER], None);
+            assert_eq!(
+                right_seqs(&kani_segfilter_short_long_vowel_word(Some(&left), &right)),
+                vec![vec![OTHER.seq]]
+            );
+        }
+
+        #[test]
+        fn lengthened_particle_after_a_word_is_kept() {
+            let left = list(0, 3, &[word("だから", 1007310)], None);
+            let right = list(3, 5, &[NEE_PARTICLE], None);
+            assert!(kani_segfilter_short_long_vowel_word(Some(&left), &right).is_none());
+        }
+    }
+
+    mod rashii_tail {
+        use super::*;
+
+        const SHII: Candidate = word("しい", 2684620);
+        /// 関係者 + ら
+        const KANKEISHA_RA: Candidate = Candidate {
+            text: "関係者ら",
+            seq: 1215850,
+            tags: &["n"],
+            conj_types: &[],
+            compound_end: Some(("ら", 2067770)),
+        };
+        const HANAYOME: Candidate = noun("花嫁", 1194570);
+
+        #[test]
+        fn rashii_tails_are_the_endings_of_rashii() {
+            for text in ["しい", "しく", "しさ", "しき", "しきもの", "しからぬ", "しかった", "しければ"] {
+                assert!(kani_is_rashii_tail(&lite(&word(text, 999))), "{text}");
+            }
+            for text in ["し", "した", "して", "しか", "しかし", "しける", "しも", "らしい", "いしい"] {
+                assert!(!kani_is_rashii_tail(&lite(&word(text, 999))), "{text}");
+            }
+        }
+
+        #[test]
+        fn tail_right_after_a_plural_ra_compound_is_dropped() {
+            let left = list(0, 4, &[KANKEISHA_RA], None);
+            let right = list(4, 6, &[SHII, OTHER], None);
+            let splits = kani_segfilter_rashii_tail(Some(&left), &right);
+            assert_eq!(right_seqs(&splits), vec![vec![OTHER.seq]]);
+
+            let right = list(4, 6, &[SHII], None);
+            let splits = kani_segfilter_rashii_tail(Some(&left), &right);
+            assert_eq!(splits.map(|pairs| pairs.len()), Some(0));
+        }
+
+        #[test]
+        fn tail_after_any_other_word_is_kept() {
+            let left = list(0, 2, &[HANAYOME], None);
+            let right = list(2, 4, &[SHII], None);
+            assert!(kani_segfilter_rashii_tail(Some(&left), &right).is_none());
+
+            // a compound that ends in another word: 成功 + した
+            let left = list(0, 4, &[Candidate {
+                text: "成功した",
+                seq: 1375690,
+                tags: &["n"],
+                conj_types: &[],
+                compound_end: Some(("した", 1157170)),
+            }], None);
+            let right = list(4, 6, &[SHII], None);
+            assert!(kani_segfilter_rashii_tail(Some(&left), &right).is_none());
+        }
+
+        /// The left side is tied between 関係者ら and another word: the tail
+        /// stays only with the other word.
+        #[test]
+        fn tail_is_paired_with_the_left_words_that_allow_it() {
+            let left = list(0, 4, &[KANKEISHA_RA, OTHER], None);
+            let right = list(4, 6, &[SHII], None);
+            let splits = kani_segfilter_rashii_tail(Some(&left), &right);
+            assert_eq!(left_seqs(&splits), vec![vec![OTHER.seq]]);
+            assert_eq!(right_seqs(&splits), vec![vec![SHII.seq]]);
+        }
+
+        #[test]
+        fn tail_with_nothing_or_unknown_text_before_it_is_kept() {
+            let right = list(0, 2, &[SHII], None);
+            assert!(kani_segfilter_rashii_tail(None, &right).is_none());
+
+            // 嚴しく: 嚴 has no word, しく follows unknown text
+            let right = list(1, 3, &[word("しく", 1497020)], None);
+            assert!(kani_segfilter_rashii_tail(None, &right).is_none());
+
+            let left = list(0, 4, &[KANKEISHA_RA], None);
+            let right = list(5, 7, &[SHII], None);
+            assert!(kani_segfilter_rashii_tail(Some(&left), &right).is_none());
+        }
+    }
+}

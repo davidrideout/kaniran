@@ -519,4 +519,74 @@ mod kani_scores {
         assert_eq!(score_of("それはそれは", 2261800), 396);
         assert_eq!(score_of("それはない", 2848309), 125);
     }
+
+    #[test]
+    fn long_vowel_marks_count_only_after_hiragana() {
+        assert_eq!(kani_hiragana_long_vowel_marks("うーん"), 1);
+        assert_eq!(kani_hiragana_long_vowel_marks("えーーっと"), 2);
+        assert_eq!(kani_hiragana_long_vowel_marks("あー"), 1);
+        // katakana, kanji, a leading mark, no mark
+        assert_eq!(kani_hiragana_long_vowel_marks("コーヒー"), 0);
+        assert_eq!(kani_hiragana_long_vowel_marks("彼ー"), 0);
+        assert_eq!(kani_hiragana_long_vowel_marks("ーん"), 0);
+        assert_eq!(kani_hiragana_long_vowel_marks("ううん"), 0);
+        assert_eq!(kani_hiragana_long_vowel_marks(""), 0);
+        // both kinds in one text: only the mark after あ counts
+        assert_eq!(kani_hiragana_long_vowel_marks("あーコーヒー"), 1);
+    }
+
+    #[test]
+    fn mora_length_counts_the_mark_after_hiragana_and_not_after_katakana() {
+        // ichiran: 2, 2, 1
+        assert_eq!(kani_mora_length("うーん"), 3);
+        assert_eq!(kani_mora_length("えーと"), 3);
+        assert_eq!(kani_mora_length("あー"), 2);
+        assert_eq!(kani_mora_length("うーん"), kani_mora_length("ううん"));
+        // unchanged
+        for text in ["コーヒー", "コンピューター", "ううん", "ねこ", "きょう"] {
+            assert_eq!(kani_mora_length(text), mora_length(text), "{text}");
+        }
+    }
+
+    /// A dictionary reading spelled with ー scores like a first reading.
+    /// In ichiran うーん, えーと and おーい score 4, under the cutoff of 5.
+    #[test]
+    fn hiragana_word_spelled_with_a_long_vowel_mark_scores_as_a_word() {
+        assert_eq!(score_of("うーん", 2002400), 54);
+        assert_eq!(score_of("うーん", 2002400), score_of("ううん", 2002400));
+        assert_eq!(score_of("えーと", 1001150), 54);
+        assert_eq!(score_of("おーい", 2853873), 36);
+        assert_eq!(score_of("あー", 1565440), 24);
+        assert_eq!(score_of("えー", 1001140), 16);
+    }
+
+    /// The ー rules leave katakana words and plain hiragana spellings alone.
+    #[test]
+    fn words_without_a_hiragana_long_vowel_mark_keep_their_score() {
+        assert_eq!(score_of("コーヒー", 1049180), 80);
+        // a second reading without ー stays a second reading
+        assert_eq!(score_of("ええと", 1001150), 9);
+        assert_eq!(score_of("ああ", 1565440), 4);
+    }
+
+    /// 彼の as the kanji spelling of あの (1000420) and かの (2845746) gets
+    /// no kanji minimum: 8, where ichiran gives 40.
+    #[test]
+    fn kare_no_spellings_get_no_kanji_minimum() {
+        assert_eq!(score_of("彼の", 1000420), 8);
+        assert_eq!(score_of("彼の", 2845746), 8);
+    }
+
+    /// Every other kanji spelling keeps the minimum, and the kana spellings
+    /// of the two entries keep their scores.
+    #[test]
+    fn other_spellings_keep_their_score() {
+        // rare kanji spellings of この and その
+        assert_eq!(score_of("此の", 1582920), 40);
+        assert_eq!(score_of("其の", 1006830), 40);
+        // 彼 as a spelling of かの: the bare minimum of 5
+        assert_eq!(score_of("彼", 2845746), 5);
+        assert_eq!(score_of("あの", 1000420), 40);
+        assert_eq!(score_of("かの", 2845746), 16);
+    }
 }

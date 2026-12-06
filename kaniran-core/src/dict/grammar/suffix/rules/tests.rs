@@ -3146,6 +3146,84 @@ mod suffix_ra {
         assert!(result.is_empty());
     }
 
+    /// Which roots the noun rule looks up: two or more characters ending in
+    /// kanji, three or more ending in katakana.
+    #[test]
+    fn kani_takes_plural_ra_by_last_character_and_length() {
+        for root in ["学生", "関係者", "人々", "青空", "メンバー", "スタッフ", "軍関係者"] {
+            assert!(kani_takes_plural_ra(root), "{root}");
+        }
+        for root in [
+            "知",     // one kanji: 知ら is a verb stem
+            "人",     // one kanji; 人ら goes through ichiran's own lookup
+            "コー",   // two katakana: the tail of コーシー
+            "シー",
+            "何か",   // ends in hiragana
+            "あなた",
+            "ABC",
+            "",
+        ] {
+            assert!(!kani_takes_plural_ra(root), "{root}");
+        }
+    }
+
+    /// A noun of three or more katakana takes ら, with the same score as a
+    /// kanji noun.
+    #[test]
+    fn ra4_kani_katakana_noun_root() {
+        let ctx = ctx();
+        let kf = kf_ra();
+        let result = suffix_ra(&ctx, "メンバー", "ら", &kf).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].text, "メンバーら");
+        assert_eq!(result[0].kana, "メンバーら");
+        assert!(matches!(result[0].score_mod, ScoreMod::Single(-4)));
+        match &*result[0].primary {
+            KaniWordDispatchEnum::Kana(row) => assert_eq!(row.seq, 1134370),
+            other => panic!("expected Kana primary, got {:?}", other),
+        }
+    }
+
+    /// Roots the noun rule leaves out give no compound: one kanji, two
+    /// katakana, and a two-kanji word that is not a noun (全然 is an adverb).
+    #[test]
+    fn ra4_kani_short_and_non_noun_roots_take_no_ra() {
+        let ctx = ctx();
+        let kf = kf_ra();
+        for root in ["知", "走", "コー", "シー", "全然"] {
+            let result = suffix_ra(&ctx, root, "ら", &kf).unwrap();
+            assert!(result.is_empty(), "{root}: {} compounds", result.len());
+        }
+    }
+
+    /// A pronoun that also fits the noun rule (お前, 彼女: two characters
+    /// ending in kanji) keeps ichiran's pronoun compound and its score of 1.
+    #[test]
+    fn ra4_kani_pronoun_root_keeps_the_pronoun_score() {
+        let ctx = ctx();
+        let kf = kf_ra();
+        for (root, seq) in [("お前", 1002290), ("彼女", 1483150)] {
+            let result = suffix_ra(&ctx, root, "ら", &kf).unwrap();
+            assert_eq!(result.len(), 1, "{root}");
+            assert!(matches!(result[0].score_mod, ScoreMod::Single(1)), "{root}");
+            match &*result[0].primary {
+                KaniWordDispatchEnum::Kanji(row) => assert_eq!(row.seq, seq, "{root}"),
+                other => panic!("expected Kanji primary, got {:?}", other),
+            }
+        }
+    }
+
+    /// 人ら still comes from ichiran's lookup of 人 (1580640), score 1.
+    #[test]
+    fn ra4_kani_hito_keeps_the_ichiran_compound() {
+        let ctx = ctx();
+        let kf = kf_ra();
+        let result = suffix_ra(&ctx, "人", "ら", &kf).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].kana, "ひとら");
+        assert!(matches!(result[0].score_mod, ScoreMod::Single(1)));
+    }
+
     /// REPL RA5: `(suffix-ra "等" "ら" kf-ra)` → 0. The seq 1580640
     /// is reserved for the find-word-seq fallback path; 等 does not
     /// hit `pn` so `or-as-hiragana` falls through, and 等 itself isn't

@@ -672,4 +672,62 @@ mod kani_ignored_conj_links {
             assert!(display_rows.is_empty(), "{text}: {display_rows:?}");
         }
     }
+
+    /// The two links are still in the database; they are dropped whichever
+    /// way the rows are asked for: by base entry or by link id.
+    #[test]
+    fn ignored_links_are_dropped_by_base_entry_and_by_link_id() {
+        let ctx = crate::test_support::shared_ctx();
+        for (seq, from, text) in [(2029110, 2861097, "な"), (2029090, 2820690, "よ")] {
+            let stored: Vec<i32> = ctx
+                .store
+                .conjs_by_seq_and_from(seq, from)
+                .unwrap()
+                .iter()
+                .map(|conj| conj.id)
+                .collect();
+            assert!(!stored.is_empty(), "{text}: the loader's link is gone from the database");
+
+            let by_base = get_conj_data(&ctx, seq, FromOrConjIds::From(from), &[text]).unwrap();
+            assert!(by_base.is_empty(), "{text}: {by_base:?}");
+            let by_id = get_conj_data(&ctx, seq, FromOrConjIds::ConjIds(stored.clone()), &[text]).unwrap();
+            assert!(by_id.is_empty(), "{text}: {by_id:?}");
+            let display_rows =
+                select_conjs(&ctx, seq, Some(&WordConjugations::Ids(stored))).unwrap();
+            assert!(display_rows.is_empty(), "{text}: {display_rows:?}");
+        }
+    }
+
+    fn link(seq: i32, seq_from: i32) -> Conjugation {
+        Conjugation { id: 0, seq, seq_from, seq_via: None }
+    }
+
+    /// Only the two listed (entry, base entry) pairs are dropped.
+    #[test]
+    fn other_links_are_kept() {
+        let kept = kani_drop_ignored_conj_links(vec![
+            link(2029110, 2861097), // な from ない: dropped
+            link(2029090, 2820690), // よ from いい: dropped
+            link(2029110, 2820690), // な from いい
+            link(2029090, 2861097), // よ from ない
+            link(1542070, 1542160), // 遊び from 遊ぶ
+            link(2861097, 2029110), // the pair the other way round
+        ]);
+        let pairs: Vec<(i32, i32)> = kept.iter().map(|conj| (conj.seq, conj.seq_from)).collect();
+        assert_eq!(
+            pairs,
+            vec![(2029110, 2820690), (2029090, 2861097), (1542070, 1542160), (2861097, 2029110)]
+        );
+    }
+
+    /// A link of the same kind on another entry stays: the noun 遊び
+    /// (1542070) is still the continuative of 遊ぶ (1542160).
+    #[test]
+    fn noun_that_is_also_a_verb_form_keeps_its_conj_rows() {
+        let ctx = crate::test_support::shared_ctx();
+        let scoring_rows = get_conj_data(&ctx, 1542070, FromOrConjIds::All, &["遊び"]).unwrap();
+        assert!(scoring_rows.iter().any(|row| row.from == Some(1542160)), "{scoring_rows:?}");
+        let display_rows = select_conjs(&ctx, 1542070, None).unwrap();
+        assert!(display_rows.iter().any(|conj| conj.seq_from == 1542160), "{display_rows:?}");
+    }
 }

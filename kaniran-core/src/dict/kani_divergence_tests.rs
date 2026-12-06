@@ -537,6 +537,191 @@ fn has_text_run(path: &[(String, Option<i64>)], expected: &[&str]) -> bool {
     })
 }
 
+/// True when some path of `sentence` within beam limit 5, best or not, has
+/// a word spelled `text` that offers entry `seq`.
+fn some_path_offers(sentence: &str, text: &str, seq: i64) -> bool {
+    let ctx = crate::test_support::shared_ctx();
+    let segments = romanize_star_(&ctx, sentence, KaniRomanizeMethod::Kana, Some(5), |_, _| ())
+        .expect("romanize_star_");
+    for segment in segments {
+        let RomanizeStarSegment::Word(alternatives) = segment else {
+            continue;
+        };
+        for (path, _score) in alternatives {
+            for (_romanized, word_info, _prop) in path {
+                let word = word_info_gloss_json(&ctx, &word_info, false).expect("word_info_gloss_json");
+                let entries = match word["alternative"].as_array() {
+                    Some(alternatives) => alternatives.clone(),
+                    None => vec![word],
+                };
+                if entries
+                    .iter()
+                    .any(|entry| entry["text"] == text && entry["seq"].as_i64() == Some(seq))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// With よ no longer an adjective stem, よ + め is not built from the
+/// particle, and 嫁 (1191680) is offered for よめ.
+#[test]
+fn yome_is_offered_and_the_particle_yo_builds_no_compound() {
+    // ichiran: よめ is よ (particle, "Adjective Stem of いい") + め and nothing else
+    let words = best_path_words("うつくしい花よめは、王子の胸にあたまをのせて、休んでいました。");
+    assert!(seqs_of_word(&words, "よめ").contains(&1191680), "{words:?}");
+    let yome = words
+        .iter()
+        .find(|word| word["alternative"][0]["text"] == "よめ")
+        .unwrap_or_else(|| panic!("no tied word よめ in {words:?}"));
+    for alternative in yome["alternative"].as_array().expect("alternative") {
+        assert!(!component_seqs(alternative).contains(&2029090), "{alternative:?}");
+    }
+}
+
+/// しか + な gets no bonus for a negative form: classical なりしかな ends in
+/// the particle かな.
+#[test]
+fn shika_before_the_particle_na_gets_no_negative_bonus() {
+    // ichiran: なり / しか / な
+    let path = best_path_text_and_seq("子供なりしかな。");
+    assert!(has_run(&path, &[("かな", 1002940)]), "{path:?}");
+}
+
+/// The stem of a real adjective keeps its conjugation.
+#[test]
+fn real_adjective_stem_keeps_its_conjugation() {
+    let words = best_path_words("高そうな服だな");
+    let stem = &word_with_text(&words, "高そう")["components"][0];
+    assert_eq!(stem["text"], json!("高"));
+    assert_eq!(stem["conj"][0]["prop"][0]["type"], json!("Adjective Stem"));
+    assert_eq!(stem["conj"][0]["prop"][0]["pos"], json!("adj-i"));
+}
+
+/// ものの "although" after an い-adjective and after な, and at a clause
+/// end that is a closing bracket or the end of the text.
+#[test]
+fn mono_no_although_after_adjectives_and_at_other_clause_ends() {
+    let path = best_path_text_and_seq(
+        "性能は必殺技よりも高いものの、残り体力やゲージなど、一定の条件を満たす必要がある。",
+    );
+    assert!(has_run(&path, &[("高い", 1283190), ("ものの", 2029030)]), "{path:?}");
+
+    // the same words as 代表的なもののひとつ, with the clause ending after ものの
+    let path = best_path_text_and_seq(
+        "その編集ツールは基本的なものの、Adobe InDesignは通信資料作成という難しいタスクで援助する素晴らしい出版ツールです。",
+    );
+    assert!(has_run(&path, &[("な", 2029110), ("ものの", 2029030)]), "{path:?}");
+
+    let path = best_path_text_and_seq(
+        "これは、ユーザーがこのような機能を好むかどうかにかかわらず、(完璧とは言えないものの)この技術が有効かつ安価であることを実証しています。",
+    );
+    assert!(has_run(&path, &[("ものの", 2029030)]), "{path:?}");
+
+    let path = best_path_text_and_seq("結局オークションで探してやっと手頃なのを見つけて買ったものの。");
+    assert!(has_run(&path, &[("ものの", 2029030)]), "{path:?}");
+}
+
+/// もの before となる is the noun, and と stays its own word.
+#[test]
+fn mono_before_to_naru_is_the_noun() {
+    // ichiran: もの tied between the noun and the particle / となりました
+    let path = best_path_text_and_seq("単調なミーティングは過去のものとなりました。");
+    assert!(has_run(&path, &[("もの", 1502390), ("と", 1008490)]), "{path:?}");
+}
+
+/// The particle after ます, and after んだ.
+#[test]
+fn mono_after_masu_or_n_da_stays_the_particle() {
+    let path = best_path_text_and_seq("小説の題の事だったのでございますもの。");
+    assert!(has_run(&path, &[("ございます", 1612690), ("もの", 2780660)]), "{path:?}");
+
+    let path = best_path_text_and_seq("あなたを 育てていたんだもの");
+    assert!(has_run(&path, &[("だ", 2089020), ("もの", 2780660)]), "{path:?}");
+}
+
+/// The もん spelling is not filtered: the particle is still offered after
+/// a plain form.
+#[test]
+fn mon_spelling_still_offers_the_particle() {
+    let words = best_path_words("トムは僕に嘘をつかないもん。");
+    assert!(seqs_of_word(&words, "もん").contains(&2780660), "{words:?}");
+
+    let words = best_path_words("父娘なんだもん。");
+    assert!(seqs_of_word(&words, "もん").contains(&2780660), "{words:?}");
+}
+
+/// なー and よー after a word are the lengthened particles, and えーっと is
+/// one word.
+#[test]
+fn lengthened_particles_follow_a_word() {
+    let path = best_path_text_and_seq("ブルーのベルベットの内張りもステキだなー");
+    assert!(has_run(&path, &[("だ", 2089020), ("なー", 2029110)]), "{path:?}");
+
+    let path = best_path_text_and_seq("頭はもうパンパンだよー。");
+    assert!(has_run(&path, &[("だ", 2089020), ("よー", 2853599)]), "{path:?}");
+
+    // ichiran: えーっと (unknown)
+    let path = best_path_text_and_seq("えーっと それは謝ります");
+    assert!(has_run(&path, &[("えーっと", 1001150)]), "{path:?}");
+}
+
+/// Plural ら attaches to a noun written in three or more katakana.
+#[test]
+fn plural_ra_attaches_to_katakana_nouns() {
+    // ichiran: ムスリム + ら (unknown)
+    let words = best_path_words(
+        "そのため、ムスリムらの固有法がシャーリアであったのに対して、正教徒らはローマ法が固有の法であった。",
+    );
+    assert_eq!(component_seqs(word_with_text(&words, "ムスリムら")), vec![2099300, 2067770]);
+}
+
+/// Pronoun + らしく is not pronoun + plural ら + しく.
+#[test]
+fn rashii_after_a_pronoun_is_not_plural_ra() {
+    // ichiran: あなたら (あなた + ら) / しく
+    let path = best_path_text_and_seq("あなたらしく");
+    assert!(has_text_run(&path, &["あなた", "らしく"]), "{path:?}");
+    assert_eq!(path[0].1, Some(1223615), "{path:?}");
+
+    // ichiran: 私ら (私 + ら) / しく
+    let path = best_path_text_and_seq("私は私らしく神を求めた。");
+    assert!(has_text_run(&path, &["私", "らしく", "神"]), "{path:?}");
+}
+
+/// A pronoun plural that is a dictionary word stays that word.
+#[test]
+fn dictionary_plural_pronoun_is_unchanged() {
+    let path = best_path_text_and_seq("彼女らは喜びで満ち溢れていた。");
+    assert!(has_run(&path, &[("彼女ら", 2008530), ("は", 2028920)]), "{path:?}");
+}
+
+/// 彼のせいで is 彼 + のせいで.
+#[test]
+fn kare_no_sei_de_starts_with_kare() {
+    // ichiran: 彼の (あの / かの) / せい / で
+    let path = best_path_text_and_seq("彼のせいで家族が死んだ");
+    assert!(has_run(&path, &[("彼", 1483070), ("のせいで", 2724560)]), "{path:?}");
+}
+
+/// 彼の as あの / かの is still offered on a lower-ranked path.
+#[test]
+fn kare_no_as_one_word_stays_among_the_lower_ranked_paths() {
+    assert!(some_path_offers("彼の話は本題からそれた。", "彼の", 1000420));
+    assert!(some_path_offers("彼の話は本題からそれた。", "彼の", 2845746));
+}
+
+/// Other rare kanji spellings of usually-kana words are untouched: 此の is
+/// この.
+#[test]
+fn kono_in_kanji_stays_one_word() {
+    let path = best_path_text_and_seq("彼は此の男を捉へて来たことを悔恨した。");
+    assert!(has_run(&path, &[("此の", 1582920), ("男", 1419990)]), "{path:?}");
+}
+
 /// A katakana run that the dictionary cannot read from end to end is one
 /// unknown word: the words inside it and at its edges are not picked out.
 #[test]
