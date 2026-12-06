@@ -212,6 +212,7 @@ fn hash64(text: &str) -> u64 {
 ///     bugs: "B16,B02",              // review bug ids that changed the sentence
 ///     output: 0x9f8e7d6c5b4a3921,   // hash64 of the approved kaniran output
 /// }
+#[derive(Debug)]
 struct LedgerRow {
     bugs: String,
     output: u64,
@@ -256,69 +257,147 @@ fn ledger_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ledger").join(format!("{stem}.tsv"))
 }
 
+/// One 16-digit hex hash of a ledger row.
+fn parse_hash(field: &str) -> Result<u64, String> {
+    if field.len() != 16 || !field.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(format!("{field:?} is not a 16-digit hex hash"));
+    }
+    u64::from_str_radix(field, 16).map_err(|err| format!("{field:?}: {err}"))
+}
+
+/// The rows of a ledger file, by sentence hash. The header line and empty
+/// lines are skipped.
+fn parse_ledger(content: &str) -> Result<HashMap<u64, LedgerRow>, String> {
+    let mut rows = HashMap::new();
+    for line in content.lines().filter(|line| !line.is_empty() && *line != LEDGER_HEADER) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [sentence, bugs, output] = fields[..] else {
+            return Err(format!("expected 3 tab-separated fields in {line:?}"));
+        };
+        rows.insert(
+            parse_hash(sentence)?,
+            LedgerRow { bugs: bugs.to_string(), output: parse_hash(output)? },
+        );
+    }
+    Ok(rows)
+}
+
 fn read_ledger(path: &PathBuf) -> HashMap<u64, LedgerRow> {
     let Ok(content) = std::fs::read_to_string(path) else {
         eprintln!("ledger: no file at {path:?}; every sentence must match ichiran");
         return HashMap::new();
     };
-    let mut rows = HashMap::new();
-    for line in content.lines().filter(|line| !line.is_empty() && *line != LEDGER_HEADER) {
-        let fields: Vec<&str> = line.split('\t').collect();
-        let [sentence, bugs, output] = fields[..] else {
-            panic!("ledger {path:?}: expected 3 tab-separated fields in {line:?}");
-        };
-        let parse = |field: &str| {
-            u64::from_str_radix(field, 16)
-                .unwrap_or_else(|_| panic!("ledger {path:?}: {field:?} is not a 16-digit hex hash"))
-        };
-        rows.insert(parse(sentence), LedgerRow { bugs: bugs.to_string(), output: parse(output) });
-    }
-    rows
+    parse_ledger(&content).unwrap_or_else(|err| panic!("ledger {path:?}: {err}"))
 }
 
-/// Rewrite the ledger from the sentences that differed in this run.
-fn write_ledger(gate: &Gate, bug: &str) {
-    let differing: HashMap<u64, u64> = gate.differing.lock().expect("lock").iter().copied().collect();
-    let (mut added, mut changed, mut kept) = (0usize, 0usize, 0usize);
+/// What a `--write-ledger` run did to one row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowChange {
+    /// The sentence was not in the ledger.
+    Added,
+    /// The sentence was in the ledger with another output.
+    Changed,
+    /// Same sentence, same output.
+    Kept,
+}
+
+/// The bug ids of a row after a `--write-ledger <bug>` run. A new row gets
+/// `bug`; a row whose output changed gets `bug` added once; an unchanged
+/// row keeps its ids.
+fn bugs_after_run(previous: Option<&LedgerRow>, output: u64, bug: &str) -> (String, RowChange) {
+    match previous {
+        Some(row) if row.output == output => (row.bugs.clone(), RowChange::Kept),
+        Some(row) if row.bugs.split(',').any(|existing| existing == bug) => {
+            (row.bugs.clone(), RowChange::Changed)
+        }
+        Some(row) => (format!("{},{bug}", row.bugs), RowChange::Changed),
+        None => (bug.to_string(), RowChange::Added),
+    }
+}
+
+/// Row counts of a `--write-ledger` run.
+///
+/// LedgerCounts { rows: 22648, added: 5802, changed: 574, kept: 16272, removed: 3 }
+#[derive(Debug, Default, PartialEq, Eq)]
+struct LedgerCounts {
+    rows: usize,
+    added: usize,
+    changed: usize,
+    kept: usize,
+    /// Rows of the old ledger whose sentence no longer differs from ichiran.
+    removed: usize,
+}
+
+/// The ledger file text after a `--write-ledger <bug>` run: one row per
+/// sentence in `differing` (sentence hash to output hash), sorted by
+/// sentence hash. `rows` is the ledger as it was read.
+fn ledger_after_run(
+    rows: &HashMap<u64, LedgerRow>,
+    differing: &HashMap<u64, u64>,
+    bug: &str,
+) -> (String, LedgerCounts) {
+    let mut counts = LedgerCounts { rows: differing.len(), ..LedgerCounts::default() };
     let mut lines: Vec<String> = Vec::with_capacity(differing.len());
-    for (sentence, output) in &differing {
-        let bugs = match gate.rows.get(sentence) {
-            Some(row) if row.output == *output => {
-                kept += 1;
-                row.bugs.clone()
-            }
-            Some(row) => {
-                changed += 1;
-                if row.bugs.split(',').any(|existing| existing == bug) {
-                    row.bugs.clone()
-                } else {
-                    format!("{},{bug}", row.bugs)
-                }
-            }
-            None => {
-                added += 1;
-                bug.to_string()
-            }
-        };
+    for (sentence, output) in differing {
+        let (bugs, change) = bugs_after_run(rows.get(sentence), *output, bug);
+        match change {
+            RowChange::Added => counts.added += 1,
+            RowChange::Changed => counts.changed += 1,
+            RowChange::Kept => counts.kept += 1,
+        }
         lines.push(format!("{sentence:016x}\t{bugs}\t{output:016x}"));
     }
     lines.sort_unstable();
-    let removed = gate.rows.keys().filter(|sentence| !differing.contains_key(*sentence)).count();
+    counts.removed = rows.keys().filter(|sentence| !differing.contains_key(*sentence)).count();
     let mut content = String::from(LEDGER_HEADER);
     content.push('\n');
     for line in &lines {
         content.push_str(line);
         content.push('\n');
     }
+    (content, counts)
+}
+
+/// Rewrite the ledger from the sentences that differed in this run.
+fn write_ledger(gate: &Gate, bug: &str) {
+    let differing: HashMap<u64, u64> = gate.differing.lock().expect("lock").iter().copied().collect();
+    let (content, counts) = ledger_after_run(&gate.rows, &differing, bug);
     if let Some(parent) = gate.path.parent() {
         std::fs::create_dir_all(parent).unwrap_or_else(|err| panic!("create {parent:?}: {err}"));
     }
     std::fs::write(&gate.path, content).unwrap_or_else(|err| panic!("write {:?}: {err}", gate.path));
     eprintln!(
-        "ledger written to {:?}: {} rows ({added} new, {changed} changed, {kept} unchanged, {removed} removed)",
-        gate.path,
-        lines.len()
+        "ledger written to {:?}: {} rows ({} new, {} changed, {} unchanged, {} removed)",
+        gate.path, counts.rows, counts.added, counts.changed, counts.kept, counts.removed
     );
+}
+
+/// What the gate says about one sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GateVerdict {
+    Pass,
+    /// Not in the ledger, and the output differs from ichiran's.
+    Differs,
+    /// In the ledger, and the output is neither the approved one nor
+    /// ichiran's.
+    NotApproved,
+    /// In the ledger, and the output equals ichiran's again.
+    EqualsIchiran,
+}
+
+/// A sentence in the ledger must produce the approved output; any other
+/// sentence must equal ichiran's stored output. `approved` is the ledger's
+/// output hash for the sentence, `output` gives the hash of this run's
+/// output (called only for a ledger sentence), `differs` is whether this
+/// run's output differs from ichiran's.
+fn gate_verdict(approved: Option<u64>, output: impl FnOnce() -> u64, differs: bool) -> GateVerdict {
+    match approved {
+        Some(approved_output) if approved_output == output() => GateVerdict::Pass,
+        Some(_) if differs => GateVerdict::NotApproved,
+        Some(_) => GateVerdict::EqualsIchiran,
+        None if differs => GateVerdict::Differs,
+        None => GateVerdict::Pass,
+    }
 }
 
 fn summarise_ledger(gate: &Gate) {
@@ -358,28 +437,22 @@ fn audit_one(ctx: &KaniranContext, row: &CapturedRow) -> Result<(), String> {
         return Ok(());
     }
     let diff = || first_diff(&actual, &expected, "$").unwrap_or_else(|| "(equal?)".into());
-    match gate.rows.get(&sentence) {
-        // In the ledger: the output must be the approved one.
-        Some(ledger_row) => {
-            gate.met.lock().expect("lock").insert(sentence);
-            if hash64(&actual.to_string()) == ledger_row.output {
-                Ok(())
-            } else if differs {
-                Err(format!(
-                    "\n  sentence: {text:?}\n  diff: [ledger {}: not the approved output] {}",
-                    ledger_row.bugs,
-                    diff()
-                ))
-            } else {
-                Err(format!(
-                    "\n  sentence: {text:?}\n  diff: [ledger {}: equals ichiran again]",
-                    ledger_row.bugs
-                ))
-            }
-        }
-        // Not in the ledger: the output must equal ichiran's.
-        None if differs => Err(format!("\n  sentence: {text:?}\n  diff: {}", diff())),
-        None => Ok(()),
+    let ledger_row = gate.rows.get(&sentence);
+    if ledger_row.is_some() {
+        gate.met.lock().expect("lock").insert(sentence);
+    }
+    let bugs = ledger_row.map_or("", |row| row.bugs.as_str());
+    let output = || hash64(&actual.to_string());
+    match gate_verdict(ledger_row.map(|row| row.output), output, differs) {
+        GateVerdict::Pass => Ok(()),
+        GateVerdict::Differs => Err(format!("\n  sentence: {text:?}\n  diff: {}", diff())),
+        GateVerdict::NotApproved => Err(format!(
+            "\n  sentence: {text:?}\n  diff: [ledger {bugs}: not the approved output] {}",
+            diff()
+        )),
+        GateVerdict::EqualsIchiran => Err(format!(
+            "\n  sentence: {text:?}\n  diff: [ledger {bugs}: equals ichiran again]"
+        )),
     }
 }
 
@@ -416,4 +489,301 @@ fn main() {
         Some(bug) => write_ledger(gate, bug),
         None => summarise_ledger(gate),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(bugs: &str, output: u64) -> LedgerRow {
+        LedgerRow { bugs: bugs.to_string(), output }
+    }
+
+    /// The hash is the first 8 bytes of the SHA-256, big-endian, over the
+    /// UTF-8 text: the same value `hashlib.sha256(text).digest()[:8]` gives.
+    #[test]
+    fn hash64_is_the_first_eight_bytes_of_sha256() {
+        assert_eq!(hash64("abc"), 0xba78_16bf_8f01_cfea);
+        assert_eq!(hash64(""), 0xe3b0_c442_98fc_1c14);
+        assert_eq!(hash64("トムはハンサムだ。"), 0x1171_fc73_ec5c_7c5c);
+    }
+
+    #[test]
+    fn parse_ledger_reads_rows_and_skips_header_and_empty_lines() {
+        let content = "sentence\tbugs\toutput\n\
+            00000000000000ff\tB16,B02\t9f8e7d6c5b4a3921\n\
+            \n\
+            ba7816bf8f01cfea\tBASE\t0000000000000001\n";
+        let rows = parse_ledger(content).expect("valid ledger");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[&0xff].bugs, "B16,B02");
+        assert_eq!(rows[&0xff].output, 0x9f8e_7d6c_5b4a_3921);
+        assert_eq!(rows[&0xba78_16bf_8f01_cfea].bugs, "BASE");
+        assert_eq!(rows[&0xba78_16bf_8f01_cfea].output, 1);
+    }
+
+    #[test]
+    fn parse_ledger_accepts_an_empty_file_and_a_file_without_header() {
+        assert!(parse_ledger("").expect("empty").is_empty());
+        let rows = parse_ledger("00000000000000ff\tB01\t00000000000000aa\n").expect("no header");
+        assert_eq!(rows[&0xff].output, 0xaa);
+    }
+
+    #[test]
+    fn parse_ledger_rejects_a_row_without_three_fields() {
+        let two = parse_ledger("00000000000000ff\t00000000000000aa\n").unwrap_err();
+        assert!(two.contains("expected 3 tab-separated fields"), "{two}");
+        let four = parse_ledger("00000000000000ff\tB01\t00000000000000aa\textra\n").unwrap_err();
+        assert!(four.contains("expected 3 tab-separated fields"), "{four}");
+    }
+
+    #[test]
+    fn parse_ledger_rejects_a_hash_that_is_not_sixteen_hex_digits() {
+        for line in [
+            "ff\tB01\t00000000000000aa",                 // short sentence hash
+            "00000000000000ff\tB01\taa",                 // short output hash
+            "0000000000000zff\tB01\t00000000000000aa",   // not hex
+            "+000000000000ff0\tB01\t00000000000000aa",   // sign
+            "00000000000000ff0\tB01\t00000000000000aa",  // 17 digits
+        ] {
+            let error = parse_ledger(line).unwrap_err();
+            assert!(error.contains("is not a 16-digit hex hash"), "{line:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn bugs_after_run_gives_a_new_row_the_bug_id() {
+        assert_eq!(bugs_after_run(None, 7, "B09"), ("B09".to_string(), RowChange::Added));
+    }
+
+    #[test]
+    fn bugs_after_run_keeps_the_ids_of_an_unchanged_row() {
+        let previous = row("B16,B02", 7);
+        assert_eq!(
+            bugs_after_run(Some(&previous), 7, "B09"),
+            ("B16,B02".to_string(), RowChange::Kept)
+        );
+    }
+
+    #[test]
+    fn bugs_after_run_adds_the_bug_id_once_to_a_changed_row() {
+        let previous = row("B16,B02", 7);
+        assert_eq!(
+            bugs_after_run(Some(&previous), 8, "B09"),
+            ("B16,B02,B09".to_string(), RowChange::Changed)
+        );
+        // already listed: not repeated
+        assert_eq!(
+            bugs_after_run(Some(&previous), 8, "B02"),
+            ("B16,B02".to_string(), RowChange::Changed)
+        );
+        // B1 is not B10
+        let previous = row("B10", 7);
+        assert_eq!(
+            bugs_after_run(Some(&previous), 8, "B1"),
+            ("B10,B1".to_string(), RowChange::Changed)
+        );
+    }
+
+    #[test]
+    fn ledger_after_run_writes_sorted_zero_padded_rows() {
+        let differing = HashMap::from([(0xba78_16bf_8f01_cfea, 2), (1, 0xaa)]);
+        let (content, counts) = ledger_after_run(&HashMap::new(), &differing, "BASE");
+        assert_eq!(
+            content,
+            "sentence\tbugs\toutput\n\
+             0000000000000001\tBASE\t00000000000000aa\n\
+             ba7816bf8f01cfea\tBASE\t0000000000000002\n"
+        );
+        assert_eq!(counts, LedgerCounts { rows: 2, added: 2, changed: 0, kept: 0, removed: 0 });
+    }
+
+    #[test]
+    fn ledger_after_run_counts_added_changed_kept_and_removed_rows() {
+        let before = HashMap::from([
+            (1, row("B03", 0x11)), // same output in this run
+            (2, row("B03", 0x22)), // another output in this run
+            (3, row("B06", 0x33)), // equals ichiran in this run
+        ]);
+        let differing = HashMap::from([(1, 0x11), (2, 0x99), (4, 0x44)]);
+        let (content, counts) = ledger_after_run(&before, &differing, "B09");
+        assert_eq!(counts, LedgerCounts { rows: 3, added: 1, changed: 1, kept: 1, removed: 1 });
+
+        let after = parse_ledger(&content).expect("the written file parses");
+        assert_eq!(after.len(), 3);
+        assert_eq!((after[&1].bugs.as_str(), after[&1].output), ("B03", 0x11));
+        assert_eq!((after[&2].bugs.as_str(), after[&2].output), ("B03,B09", 0x99));
+        assert_eq!((after[&4].bugs.as_str(), after[&4].output), ("B09", 0x44));
+        assert!(!after.contains_key(&3));
+    }
+
+    #[test]
+    fn gate_passes_a_sentence_outside_the_ledger_that_equals_ichiran() {
+        let never = || -> u64 { panic!("the output hash is not needed outside the ledger") };
+        assert_eq!(gate_verdict(None, never, false), GateVerdict::Pass);
+    }
+
+    #[test]
+    fn gate_fails_a_sentence_outside_the_ledger_that_differs() {
+        let never = || -> u64 { panic!("the output hash is not needed outside the ledger") };
+        assert_eq!(gate_verdict(None, never, true), GateVerdict::Differs);
+    }
+
+    #[test]
+    fn gate_passes_a_ledger_sentence_with_the_approved_output() {
+        assert_eq!(gate_verdict(Some(0x11), || 0x11, true), GateVerdict::Pass);
+    }
+
+    #[test]
+    fn gate_fails_a_ledger_sentence_with_another_output() {
+        assert_eq!(gate_verdict(Some(0x11), || 0x99, true), GateVerdict::NotApproved);
+    }
+
+    #[test]
+    fn gate_fails_a_ledger_sentence_that_equals_ichiran_again() {
+        assert_eq!(gate_verdict(Some(0x11), || 0x99, false), GateVerdict::EqualsIchiran);
+    }
+
+    /// A ledger written from a run passes that run; with one row removed and
+    /// one output altered, exactly those two sentences fail.
+    #[test]
+    fn written_ledger_passes_its_own_run_and_fails_on_edited_rows() {
+        let differing = HashMap::from([(1, 0x11), (2, 0x22), (3, 0x33)]);
+        let (content, _counts) = ledger_after_run(&HashMap::new(), &differing, "B01");
+        let ledger = parse_ledger(&content).expect("the written file parses");
+        let verdict = |ledger: &HashMap<u64, LedgerRow>, sentence: u64| {
+            gate_verdict(ledger.get(&sentence).map(|row| row.output), || differing[&sentence], true)
+        };
+        for sentence in [1, 2, 3] {
+            assert_eq!(verdict(&ledger, sentence), GateVerdict::Pass);
+        }
+
+        let mut edited = ledger;
+        edited.remove(&1);
+        edited.insert(2, row("B01", 0xdead));
+        assert_eq!(verdict(&edited, 1), GateVerdict::Differs);
+        assert_eq!(verdict(&edited, 2), GateVerdict::NotApproved);
+        assert_eq!(verdict(&edited, 3), GateVerdict::Pass);
+    }
+
+    /// ichiran's stored word object for the particle な, with the gloss
+    /// list cut to its last sense.
+    fn na_word() -> Value {
+        json!({
+            "reading": "な", "text": "な", "kana": "な", "score": 6, "seq": 2029110,
+            "gloss": [{"pos": "[prt]", "gloss": "indicates な-adjective"}],
+            "conj": [{
+                "prop": [{"pos": "adj-i", "type": "Adjective Stem"}],
+                "reading": "ない",
+                "gloss": [{"pos": "[suf,adj-i]", "gloss": "emphatic suffix", "info": "after the root of an adjective"}],
+                "readok": true
+            }]
+        })
+    }
+
+    #[test]
+    fn dropped_conj_is_removed_from_na_and_yo() {
+        let mut na = na_word();
+        drop_ignored_conjs(&mut na);
+        assert_eq!(na["conj"], json!([]));
+        assert_eq!(na["seq"], json!(2029110));
+
+        // ichiran's stored word object for the particle よ, glosses cut
+        let mut yo = json!({
+            "reading": "よ", "text": "よ", "kana": "よ", "score": 16, "seq": 2029090,
+            "gloss": [{"pos": "[int]", "gloss": "yo; hey"}],
+            "conj": [{
+                "prop": [{"pos": "adj-ix", "type": "Adjective Stem"}],
+                "reading": "いい",
+                "gloss": [{"pos": "[adj-ix]", "gloss": "sufficient; enough; ready; prepared"}],
+                "readok": true
+            }]
+        });
+        drop_ignored_conjs(&mut yo);
+        assert_eq!(yo["conj"], json!([]));
+    }
+
+    #[test]
+    fn dropped_conj_is_found_inside_paths_alternatives_and_components() {
+        let mut output = json!([
+            [[[["na", na_word(), []]], 6]],
+            {"alternative": [na_word(), {"text": "な", "seq": 1}]},
+            {"text": "無知な", "components": [{"text": "無知", "seq": 1529560}, na_word()]}
+        ]);
+        drop_ignored_conjs(&mut output);
+        assert_eq!(output[0][0][0][0][1]["conj"], json!([]));
+        assert_eq!(output[1]["alternative"][0]["conj"], json!([]));
+        assert_eq!(output[2]["components"][1]["conj"], json!([]));
+    }
+
+    #[test]
+    fn other_conj_elements_are_kept() {
+        // the same element on another entry
+        let mut other_entry = na_word();
+        other_entry["seq"] = json!(1529520);
+        let before = other_entry.clone();
+        drop_ignored_conjs(&mut other_entry);
+        assert_eq!(other_entry, before);
+
+        // another base form, another type, and a form reached through a
+        // second conjugation, all on な
+        let mut na = na_word();
+        na["conj"] = json!([
+            {"prop": [{"pos": "adj-i", "type": "Adjective Stem"}], "reading": "いい"},
+            {"prop": [{"pos": "adj-i", "type": "Continuative (~ku)"}], "reading": "ない"},
+            {"prop": [{"pos": "adj-i", "type": "Adjective Stem"}], "reading": "ない", "via": []},
+            {"prop": [{"pos": "adj-ix", "type": "Adjective Stem"}], "reading": "ない"}
+        ]);
+        let before = na.clone();
+        drop_ignored_conjs(&mut na);
+        assert_eq!(na, before);
+
+        // the よ rule does not apply to な
+        let mut na = na_word();
+        na["conj"] = json!([{"prop": [{"pos": "adj-ix", "type": "Adjective Stem"}], "reading": "いい"}]);
+        let before = na.clone();
+        drop_ignored_conjs(&mut na);
+        assert_eq!(na, before);
+    }
+
+    #[test]
+    fn normalize_ignores_the_order_of_readings_and_alternatives() {
+        let ours = json!(["chū/naka", {"alternative": [{"seq": 2}, {"seq": 1}], "text": "中"}]);
+        let theirs = json!(["naka/chū", {"text": "中", "alternative": [{"seq": 1}, {"seq": 2}]}]);
+        assert_eq!(normalize(&ours), normalize(&theirs));
+    }
+
+    #[test]
+    fn normalize_keeps_real_differences() {
+        // another reading
+        assert_ne!(normalize(&json!("naka/chū")), normalize(&json!("naka/jū")));
+        // another entry among the alternatives
+        assert_ne!(
+            normalize(&json!({"alternative": [{"seq": 1}, {"seq": 2}]})),
+            normalize(&json!({"alternative": [{"seq": 1}, {"seq": 3}]}))
+        );
+        // word order
+        assert_ne!(normalize(&json!([{"seq": 1}, {"seq": 2}])), normalize(&json!([{"seq": 2}, {"seq": 1}])));
+    }
+
+    #[test]
+    fn first_diff_names_the_first_differing_place() {
+        assert_eq!(first_diff(&json!([1, 2]), &json!([1, 2]), "$"), None);
+        assert_eq!(
+            first_diff(&json!([1, {"seq": 2}]), &json!([1, {"seq": 3}]), "$").as_deref(),
+            Some("$[1].seq: rust=2 lisp=3")
+        );
+        assert_eq!(
+            first_diff(&json!([1]), &json!([1, 2]), "$").as_deref(),
+            Some("$: array len rust=1 lisp=2")
+        );
+        assert_eq!(
+            first_diff(&json!({"conj": []}), &json!({}), "$").as_deref(),
+            Some("$.conj: present rust, absent lisp")
+        );
+        assert_eq!(
+            first_diff(&json!({}), &json!({"conj": []}), "$").as_deref(),
+            Some("$.conj: absent rust, present lisp")
+        );
+    }
 }
