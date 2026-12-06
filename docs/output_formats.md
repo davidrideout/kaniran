@@ -216,8 +216,8 @@ dictionary root.
 `v1` is canonical, and `v2` agrees with it word for word:
 
 - A token's `entry` is `v1`'s `seq` whenever that is a real dictionary entry
-  (one with senses), even where it also matches a conjugation: `よ` is the
-  particle `2029090`, not a form of `いい`; `続いて` is `2542450`, not `続く`.
+  (one with senses), even where it also matches a conjugation: `続いて` is
+  `2542450`, not `続く`.
   That holds where `v1`'s id names the wrong word, too: ichiran's dictionary
   build files a conjugated form under an existing entry with the same
   spelling (`もらい`, a form of `貰う`, is stored as `2828389` `貰い` "tip").
