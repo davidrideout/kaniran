@@ -8,9 +8,9 @@
 //!
 //! A sentence passes when kaniran's output equals ichiran's stored output,
 //! or when the sentence is in the divergence ledger and kaniran's output
-//! has the hash approved there. The ledger is
-//! `kaniran-audit/ledger/<parquet file stem>.tsv` (`--ledger <path>` to use
-//! another file); ichiran's stored output is never regenerated.
+//! has the hash approved there. The ledger is `<parquet file stem>.ledger.tsv`
+//! next to the parquet file (`--ledger <path>` to use another file);
+//! ichiran's stored output is never regenerated.
 //!
 //!   --write-ledger <bug id>   rewrite the ledger from this run: one row per
 //!                             sentence that differs from ichiran. Rows that
@@ -36,7 +36,7 @@ use common::{single_result, CapturedRow};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 const EXPECTED_FQN: &str = "CL-USER::CLI-FULL";
@@ -247,14 +247,19 @@ fn arg_value(name: &str) -> Option<String> {
     Some(argv.get(position + 1).unwrap_or_else(|| panic!("{name} needs a value")).clone())
 }
 
-/// `--ledger <path>`, else `kaniran-audit/ledger/<parquet file stem>.tsv`.
+/// The ledger of the fixture file `parquet`: `<stem>.ledger.tsv` in the same
+/// folder.
+fn default_ledger_path(parquet: &Path) -> PathBuf {
+    let stem = parquet.file_stem().expect("--path names a file").to_string_lossy();
+    parquet.with_file_name(format!("{stem}.ledger.tsv"))
+}
+
+/// `--ledger <path>`, else the ledger next to the parquet file.
 fn ledger_path() -> PathBuf {
     if let Some(path) = arg_value("--ledger") {
         return PathBuf::from(path);
     }
-    let parquet = common::parse_path_arg();
-    let stem = parquet.file_stem().expect("--path names a file").to_string_lossy().into_owned();
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ledger").join(format!("{stem}.tsv"))
+    default_ledger_path(&common::parse_path_arg())
 }
 
 /// One 16-digit hex hash of a ledger row.
@@ -494,6 +499,26 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_ledger_is_next_to_the_fixture_file() {
+        assert_eq!(
+            default_ledger_path(Path::new("corpus/jmdict_2026_06_03/cli_full_ichiran_latest_2026_06_09.parquet")),
+            PathBuf::from("corpus/jmdict_2026_06_03/cli_full_ichiran_latest_2026_06_09.ledger.tsv")
+        );
+        // an absolute path keeps its folder
+        assert_eq!(
+            default_ledger_path(Path::new("/data/oracle/cli_full.parquet")),
+            PathBuf::from("/data/oracle/cli_full.ledger.tsv")
+        );
+        // a bare file name stays in the current folder
+        assert_eq!(default_ledger_path(Path::new("cli_full.parquet")), PathBuf::from("cli_full.ledger.tsv"));
+        // only the last extension is dropped
+        assert_eq!(
+            default_ledger_path(Path::new("/data/cli_full.sample.parquet")),
+            PathBuf::from("/data/cli_full.sample.ledger.tsv")
+        );
+    }
 
     fn row(bugs: &str, output: u64) -> LedgerRow {
         LedgerRow { bugs: bugs.to_string(), output }

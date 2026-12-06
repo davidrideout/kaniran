@@ -151,12 +151,15 @@ fn source_path_joins_data_sources() {
     let p = source_path("extra.xml");
     assert!(p.is_absolute(), "expected absolute path, got {p:?}");
     assert!(p.ends_with("data/sources/extra.xml"), "got {p:?}");
+    assert!(p.is_file(), "missing custom data file {p:?}");
     let p = source_path("jichitai.csv");
     assert!(p.is_absolute(), "expected absolute path, got {p:?}");
     assert!(p.ends_with("data/sources/jichitai.csv"), "got {p:?}");
+    assert!(p.is_file(), "missing custom data file {p:?}");
     let p = source_path("gyoseiku.csv");
     assert!(p.is_absolute(), "expected absolute path, got {p:?}");
     assert!(p.ends_with("data/sources/gyoseiku.csv"), "got {p:?}");
+    assert!(p.is_file(), "missing custom data file {p:?}");
 }
 
 // --- get_custom_data ---

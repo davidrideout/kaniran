@@ -21,7 +21,7 @@ source, restore ichiran's prebuilt `.pgdump` instead (see the top-level
   and a running server you can connect to) — build-time only, see above.
 - A Rust toolchain (`cargo`), to build the loader.
 - This repository checked out. The custom-data files
-  (`kaniran-core/data/sources/{extra.xml,gyoseiku.csv,jichitai.csv}`) ship
+  (`kaniran-loader/data/sources/{extra.xml,gyoseiku.csv,jichitai.csv}`) ship
   with the repo and are read from a path baked in at compile time — you do
   not download these.
 

@@ -71,7 +71,7 @@ pub enum CustomEntry {
 ///         description: "extra XML data".to_string(),
 ///         entries: vec![],
 ///     },
-///     source_file: PathBuf::from("kaniran-core/data/sources/extra.xml"),
+///     source_file: PathBuf::from("kaniran-loader/data/sources/extra.xml"),
 /// }
 /// ```
 #[derive(Debug, Clone)]
@@ -214,7 +214,7 @@ impl Default for CsvOptions {
 ///         description: "csv".to_string(),
 ///         entries: vec![],
 ///     },
-///     source_file: PathBuf::from("kaniran-core/data/sources/jichitai.csv"),
+///     source_file: PathBuf::from("kaniran-loader/data/sources/jichitai.csv"),
 ///     csv_options: CsvOptions { separator: ',', skip_first_p: false },
 /// }
 /// ```

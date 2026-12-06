@@ -170,7 +170,8 @@ fn process_entry_municipality_town_two_items() {
 }
 
 // --- test_entry ---
-// Needs a live Postgres database.
+// Needs a live Postgres database. Driven with ctx.block_on the way
+// full_e2e_load drives the loaders.
 
 fn ctx_from_env() -> Arc<KaniranContext> {
     KaniranContext::from_env()
@@ -178,8 +179,8 @@ fn ctx_from_env() -> Arc<KaniranContext> {
 }
 
 /// An entry already in the dictionary is skipped.
-#[tokio::test]
-async fn test_entry_municipality_skip_path() {
+#[test]
+fn test_entry_municipality_skip_path() {
     let ctx = ctx_from_env();
     let loader = CustomLoader::Municipality(MunicipalityCsv::new(PathBuf::from("/tmp/x.csv")));
     let entry = CustomEntry::Municipality(Municipality {
@@ -189,13 +190,13 @@ async fn test_entry_municipality_skip_path() {
         r#type: '都',
         prefecture: None,
     });
-    let got = test_entry(&ctx, &loader, &entry).await.unwrap();
+    let got = ctx.block_on(test_entry(&ctx, &loader, &entry)).unwrap();
     assert_eq!(got, TestEntryResult::Skip);
 }
 
 /// An entry with no matching dictionary candidate is inserted.
-#[tokio::test]
-async fn test_entry_municipality_insert_path() {
+#[test]
+fn test_entry_municipality_insert_path() {
     let ctx = ctx_from_env();
     let loader = CustomLoader::Municipality(MunicipalityCsv::new(PathBuf::from("/tmp/x.csv")));
     let entry = CustomEntry::Municipality(Municipality {
@@ -205,13 +206,13 @@ async fn test_entry_municipality_insert_path() {
         r#type: '市',
         prefecture: Some("Foo".to_string()),
     });
-    let got = test_entry(&ctx, &loader, &entry).await.unwrap();
+    let got = ctx.block_on(test_entry(&ctx, &loader, &entry)).unwrap();
     assert_eq!(got, TestEntryResult::Insert);
 }
 
 /// An entry matching an existing sequence updates that sequence.
-#[tokio::test]
-async fn test_entry_municipality_update_path() {
+#[test]
+fn test_entry_municipality_update_path() {
     let ctx = ctx_from_env();
     let loader = CustomLoader::Municipality(MunicipalityCsv::new(PathBuf::from("/tmp/x.csv")));
     let entry = CustomEntry::Municipality(Municipality {
@@ -221,13 +222,13 @@ async fn test_entry_municipality_update_path() {
         r#type: '市',
         prefecture: Some("FakePref Prefecture".to_string()),
     });
-    let got = test_entry(&ctx, &loader, &entry).await.unwrap();
+    let got = ctx.block_on(test_entry(&ctx, &loader, &entry)).unwrap();
     assert_eq!(got, TestEntryResult::Update(1213170));
 }
 
 /// A ward entry already in the dictionary is skipped.
-#[tokio::test]
-async fn test_entry_ward_skip_path() {
+#[test]
+fn test_entry_ward_skip_path() {
     let ctx = ctx_from_env();
     let loader = CustomLoader::Ward(WardCsv::new(PathBuf::from("/tmp/x.csv")));
     let entry = CustomEntry::Ward(Ward {
@@ -236,7 +237,7 @@ async fn test_entry_ward_skip_path() {
         definition: "Chuo Ward, Sapporo".to_string(),
         city: "Sapporo".to_string(),
     });
-    let got = test_entry(&ctx, &loader, &entry).await.unwrap();
+    let got = ctx.block_on(test_entry(&ctx, &loader, &entry)).unwrap();
     assert_eq!(got, TestEntryResult::Skip);
 }
 
