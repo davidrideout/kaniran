@@ -508,7 +508,18 @@ pub fn run_async_streaming<F>(expected_fqn: &str, audit_one: F) -> !
 where
     F: Fn(&KaniranContext, &CapturedRow) -> Result<(), String> + Sync,
 {
-    run_async_streaming_impl(expected_fqn, audit_one, true)
+    run_async_streaming_impl(expected_fqn, audit_one, true, || ())
+}
+
+/// [`run_async_streaming`], then `post_hook` after the last row and before
+/// the exit report. Used by `cli_full_test` to write or summarise the
+/// divergence ledger.
+pub fn run_async_streaming_then<F, H>(expected_fqn: &str, audit_one: F, post_hook: H) -> !
+where
+    F: Fn(&KaniranContext, &CapturedRow) -> Result<(), String> + Sync,
+    H: FnOnce(),
+{
+    run_async_streaming_impl(expected_fqn, audit_one, true, post_hook)
 }
 
 /// Speed variant of [`run_async_streaming`] used by `cli_full_test
@@ -522,12 +533,18 @@ pub fn run_async_streaming_unverified<F>(expected_fqn: &str, run_one: F) -> !
 where
     F: Fn(&KaniranContext, &CapturedRow) -> Result<(), String> + Sync,
 {
-    run_async_streaming_impl(expected_fqn, run_one, false)
+    run_async_streaming_impl(expected_fqn, run_one, false, || ())
 }
 
-fn run_async_streaming_impl<F>(expected_fqn: &str, audit_one: F, verify: bool) -> !
+fn run_async_streaming_impl<F, H>(
+    expected_fqn: &str,
+    audit_one: F,
+    verify: bool,
+    post_hook: H,
+) -> !
 where
     F: Fn(&KaniranContext, &CapturedRow) -> Result<(), String> + Sync,
+    H: FnOnce(),
 {
     let path = parse_path_arg();
     let file = std::fs::File::open(&path)
@@ -635,6 +652,7 @@ where
     if skipped > 0 {
         eprintln!("loader: {} row(s) skipped (malformed JSON from extractor)", skipped);
     }
+    post_hook();
     report_and_exit(expected_fqn, pass, fail, skipped, &first_failures)
 }
 

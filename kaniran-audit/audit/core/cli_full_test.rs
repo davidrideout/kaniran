@@ -5,6 +5,17 @@
 //! Run with:
 //!   cargo run --release --bin cli_full_test -- \
 //!     --path corpus/extracted_romanize_json_2026_05_25/cl-user/cli_full.parquet
+//!
+//! A sentence passes when kaniran's output equals ichiran's stored output,
+//! or when the sentence is in the divergence ledger and kaniran's output
+//! has the hash approved there. The ledger is
+//! `kaniran-audit/ledger/<parquet file stem>.tsv` (`--ledger <path>` to use
+//! another file); ichiran's stored output is never regenerated.
+//!
+//!   --write-ledger <bug id>   rewrite the ledger from this run: one row per
+//!                             sentence that differs from ichiran. Rows that
+//!                             are new or whose output changed get the bug
+//!                             id; unchanged rows keep theirs.
 
 #[path = "../common/mod.rs"]
 mod common;
@@ -23,6 +34,10 @@ use kaniran_core::dict::word_info_str::word_info_gloss_json;
 
 use common::{single_result, CapturedRow};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 const EXPECTED_FQN: &str = "CL-USER::CLI-FULL";
 
@@ -185,6 +200,137 @@ fn drop_ignored_conjs(expected: &mut Value) {
     }
 }
 
+/// The first 8 bytes of the SHA-256 of `text`.
+fn hash64(text: &str) -> u64 {
+    let digest = Sha256::digest(text.as_bytes());
+    u64::from_be_bytes(digest[..8].try_into().expect("a SHA-256 digest has 32 bytes"))
+}
+
+/// One sentence whose kaniran output differs from ichiran's on purpose.
+///
+/// LedgerRow {
+///     bugs: "B16,B02",              // review bug ids that changed the sentence
+///     output: 0x9f8e7d6c5b4a3921,   // hash64 of the approved kaniran output
+/// }
+struct LedgerRow {
+    bugs: String,
+    output: u64,
+}
+
+/// Ledger file plus what this run has seen.
+///
+/// - `rows`: by hash64 of the sentence
+/// - `write_bug`: `--write-ledger` bug id; `None` when checking
+/// - `differing`: (sentence hash, output hash) of every sentence that
+///   differs from ichiran in this run; filled when writing
+/// - `met`: ledger sentences found in this run's corpus; filled when checking
+struct Gate {
+    path: PathBuf,
+    rows: HashMap<u64, LedgerRow>,
+    write_bug: Option<String>,
+    differing: Mutex<Vec<(u64, u64)>>,
+    met: Mutex<HashSet<u64>>,
+}
+
+static GATE: OnceLock<Gate> = OnceLock::new();
+
+fn gate() -> &'static Gate {
+    GATE.get().expect("gate is set up in main")
+}
+
+const LEDGER_HEADER: &str = "sentence\tbugs\toutput";
+
+fn arg_value(name: &str) -> Option<String> {
+    let argv: Vec<String> = std::env::args().collect();
+    let position = argv.iter().position(|arg| arg == name)?;
+    Some(argv.get(position + 1).unwrap_or_else(|| panic!("{name} needs a value")).clone())
+}
+
+/// `--ledger <path>`, else `kaniran-audit/ledger/<parquet file stem>.tsv`.
+fn ledger_path() -> PathBuf {
+    if let Some(path) = arg_value("--ledger") {
+        return PathBuf::from(path);
+    }
+    let parquet = common::parse_path_arg();
+    let stem = parquet.file_stem().expect("--path names a file").to_string_lossy().into_owned();
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ledger").join(format!("{stem}.tsv"))
+}
+
+fn read_ledger(path: &PathBuf) -> HashMap<u64, LedgerRow> {
+    let Ok(content) = std::fs::read_to_string(path) else {
+        eprintln!("ledger: no file at {path:?}; every sentence must match ichiran");
+        return HashMap::new();
+    };
+    let mut rows = HashMap::new();
+    for line in content.lines().filter(|line| !line.is_empty() && *line != LEDGER_HEADER) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [sentence, bugs, output] = fields[..] else {
+            panic!("ledger {path:?}: expected 3 tab-separated fields in {line:?}");
+        };
+        let parse = |field: &str| {
+            u64::from_str_radix(field, 16)
+                .unwrap_or_else(|_| panic!("ledger {path:?}: {field:?} is not a 16-digit hex hash"))
+        };
+        rows.insert(parse(sentence), LedgerRow { bugs: bugs.to_string(), output: parse(output) });
+    }
+    rows
+}
+
+/// Rewrite the ledger from the sentences that differed in this run.
+fn write_ledger(gate: &Gate, bug: &str) {
+    let differing: HashMap<u64, u64> = gate.differing.lock().expect("lock").iter().copied().collect();
+    let (mut added, mut changed, mut kept) = (0usize, 0usize, 0usize);
+    let mut lines: Vec<String> = Vec::with_capacity(differing.len());
+    for (sentence, output) in &differing {
+        let bugs = match gate.rows.get(sentence) {
+            Some(row) if row.output == *output => {
+                kept += 1;
+                row.bugs.clone()
+            }
+            Some(row) => {
+                changed += 1;
+                if row.bugs.split(',').any(|existing| existing == bug) {
+                    row.bugs.clone()
+                } else {
+                    format!("{},{bug}", row.bugs)
+                }
+            }
+            None => {
+                added += 1;
+                bug.to_string()
+            }
+        };
+        lines.push(format!("{sentence:016x}\t{bugs}\t{output:016x}"));
+    }
+    lines.sort_unstable();
+    let removed = gate.rows.keys().filter(|sentence| !differing.contains_key(*sentence)).count();
+    let mut content = String::from(LEDGER_HEADER);
+    content.push('\n');
+    for line in &lines {
+        content.push_str(line);
+        content.push('\n');
+    }
+    if let Some(parent) = gate.path.parent() {
+        std::fs::create_dir_all(parent).unwrap_or_else(|err| panic!("create {parent:?}: {err}"));
+    }
+    std::fs::write(&gate.path, content).unwrap_or_else(|err| panic!("write {:?}: {err}", gate.path));
+    eprintln!(
+        "ledger written to {:?}: {} rows ({added} new, {changed} changed, {kept} unchanged, {removed} removed)",
+        gate.path,
+        lines.len()
+    );
+}
+
+fn summarise_ledger(gate: &Gate) {
+    let met = gate.met.lock().expect("lock").len();
+    eprintln!(
+        "ledger {:?}: {} rows, {met} met in this corpus, {} not met",
+        gate.path,
+        gate.rows.len(),
+        gate.rows.len() - met
+    );
+}
+
 fn audit_one(ctx: &KaniranContext, row: &CapturedRow) -> Result<(), String> {
     let text = row
         .args
@@ -202,11 +348,38 @@ fn audit_one(ctx: &KaniranContext, row: &CapturedRow) -> Result<(), String> {
 
     let actual = normalize(&actual);
     let expected = normalize(&expected);
-    if actual == expected {
-        Ok(())
-    } else {
-        let diff = first_diff(&actual, &expected, "$").unwrap_or_else(|| "(equal?)".into());
-        Err(format!("\n  sentence: {text:?}\n  diff: {diff}"))
+    let differs = actual != expected;
+    let gate = gate();
+    let sentence = hash64(text);
+    if gate.write_bug.is_some() {
+        if differs {
+            gate.differing.lock().expect("lock").push((sentence, hash64(&actual.to_string())));
+        }
+        return Ok(());
+    }
+    let diff = || first_diff(&actual, &expected, "$").unwrap_or_else(|| "(equal?)".into());
+    match gate.rows.get(&sentence) {
+        // In the ledger: the output must be the approved one.
+        Some(ledger_row) => {
+            gate.met.lock().expect("lock").insert(sentence);
+            if hash64(&actual.to_string()) == ledger_row.output {
+                Ok(())
+            } else if differs {
+                Err(format!(
+                    "\n  sentence: {text:?}\n  diff: [ledger {}: not the approved output] {}",
+                    ledger_row.bugs,
+                    diff()
+                ))
+            } else {
+                Err(format!(
+                    "\n  sentence: {text:?}\n  diff: [ledger {}: equals ichiran again]",
+                    ledger_row.bugs
+                ))
+            }
+        }
+        // Not in the ledger: the output must equal ichiran's.
+        None if differs => Err(format!("\n  sentence: {text:?}\n  diff: {}", diff())),
+        None => Ok(()),
     }
 }
 
@@ -228,7 +401,19 @@ fn audit_one_fast(ctx: &KaniranContext, row: &CapturedRow) -> Result<(), String>
 fn main() {
     if std::env::args().any(|arg| arg == "--skip-verification") {
         common::run_async_streaming_unverified(EXPECTED_FQN, audit_one_fast);
-    } else {
-        common::run_async_streaming(EXPECTED_FQN, audit_one);
     }
+    let path = ledger_path();
+    let rows = read_ledger(&path);
+    let write_bug = arg_value("--write-ledger");
+    let gate = GATE.get_or_init(|| Gate {
+        path,
+        rows,
+        write_bug,
+        differing: Mutex::new(Vec::new()),
+        met: Mutex::new(HashSet::new()),
+    });
+    common::run_async_streaming_then(EXPECTED_FQN, audit_one, || match &gate.write_bug {
+        Some(bug) => write_ledger(gate, bug),
+        None => summarise_ledger(gate),
+    });
 }
