@@ -14,7 +14,7 @@ use crate::dict::counters::methods::{
 use crate::dict::dao::{Entry, SimpleText, WordConjugations};
 use crate::dict::errata::{
     semi_final_prt, skip_by_conj_data, test_conj_prop, COPULAE, FINAL_PRT,
-    KANI_NO_KANJI_MINIMUM, NON_FINAL_PRT, SKIP_WORDS, WEAK_CONJ_FORMS,
+    KANI_NO_KANJI_MINIMUM, KANI_SKIP_SPELLINGS, NON_FINAL_PRT, SKIP_WORDS, WEAK_CONJ_FORMS,
 };
 use crate::dict::kani_word::{KaniSimpleTextDispatchEnum, KaniWordDispatchEnum};
 use crate::dict::scoring::score::{
@@ -277,7 +277,14 @@ pub fn calc_score(
     //                              (and (not final) (member seq *final-prt*))
     //                              (and (not root-p) (skip-by-conj-data conj-data)))
     //                     (return-from calc-score 0))
+    // not in ichiran: the KANI_SKIP_SPELLINGS spellings score 0 as well
+    let kani_skip_spelling = seq.is_some_and(|entry_seq| {
+        KANI_SKIP_SPELLINGS
+            .iter()
+            .any(|(listed_seq, listed_text)| *listed_seq == entry_seq && *listed_text == text)
+    });
     if seq_set.iter().any(|s| SKIP_WORDS.contains(s))
+        || kani_skip_spelling
         || (!final_ && seq.is_some_and(|s| FINAL_PRT.contains(&s)))
         || (!root_p && skip_by_conj_data(&conj_data))
     {

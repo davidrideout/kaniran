@@ -463,3 +463,60 @@ mod calc_score {
         assert_eq!(info.kpcl, (false, false, false, false));
     }
 }
+
+/// Scores that differ from ichiran on purpose, and their neighbours that
+/// must not.
+mod kani_scores {
+    use crate::dict::readings::{find_word, FindWordRows};
+    use crate::dict::scoring::calc_score::*;
+
+    /// The score, outside clause-final position, of the dictionary word
+    /// spelled `text` that belongs to entry `seq`.
+    fn score_of(text: &str, seq: i32) -> i32 {
+        let ctx = crate::test_support::shared_ctx();
+        let words: Vec<KaniWordDispatchEnum> = match find_word(&ctx, text, false).unwrap().into_owned() {
+            FindWordRows::Kana(rows) => rows.into_iter().map(KaniWordDispatchEnum::Kana).collect(),
+            FindWordRows::Kanji(rows) => rows.into_iter().map(KaniWordDispatchEnum::Kanji).collect(),
+        };
+        let mut scores = Vec::new();
+        for word in &words {
+            let (score, info) = calc_score(&ctx, word, false, None, None, &[]).unwrap();
+            if info.is_some_and(|info| info.seq_set.contains(&seq)) {
+                scores.push(score);
+            }
+        }
+        assert_eq!(scores.len(), 1, "{text} in entry {seq}: {scores:?}");
+        scores[0]
+    }
+
+    /// The score, outside clause-final position, of every dictionary word
+    /// spelled `text`. A word that is skipped scores 0.
+    fn all_scores_of(text: &str) -> Vec<i32> {
+        let ctx = crate::test_support::shared_ctx();
+        let words: Vec<KaniWordDispatchEnum> = match find_word(&ctx, text, false).unwrap().into_owned() {
+            FindWordRows::Kana(rows) => rows.into_iter().map(KaniWordDispatchEnum::Kana).collect(),
+            FindWordRows::Kanji(rows) => rows.into_iter().map(KaniWordDispatchEnum::Kanji).collect(),
+        };
+        words
+            .iter()
+            .map(|word| calc_score(&ctx, word, false, None, None, &[]).unwrap().0)
+            .collect()
+    }
+
+    /// それは of entry 2134680 is never one word.
+    #[test]
+    fn skipped_spelling_scores_zero() {
+        assert_eq!(all_scores_of("それは"), vec![0]);
+    }
+
+    /// The skip is by spelling: the entry's other spellings and the longer
+    /// set phrases that start with それは keep their scores.
+    #[test]
+    fn other_spellings_and_longer_phrases_keep_their_scores() {
+        assert_eq!(score_of("そりゃ", 2134680), 12);
+        assert_eq!(score_of("そりゃあ", 2134680), 9);
+        assert_eq!(score_of("それはそうと", 1982230), 396);
+        assert_eq!(score_of("それはそれは", 2261800), 396);
+        assert_eq!(score_of("それはない", 2848309), 125);
+    }
+}

@@ -598,3 +598,35 @@ fn dash_before_a_katakana_word_does_not_make_it_unknown() {
     assert_eq!(path[0], ("ー".to_string(), None), "{path:?}");
     assert_eq!(path[1], ("ママ".to_string(), Some(1129240)), "{path:?}");
 }
+
+/// それは is それ + は; ichiran reads it as one word, "very; extremely".
+#[test]
+fn sore_wa_is_two_words() {
+    // at the start of a sentence (findings 14-035, 11-012), after a comma
+    // (18-007) and after another word (11-011)
+    for sentence in [
+        "それは影だよ。",
+        "それは致命的かもね",
+        "今から考えると、それは無駄な覚え方でした。",
+        "その後釈迦と謁見、経典を授かるもそれは無字の経典だった。",
+    ] {
+        let path = best_path_text_and_seq(sentence);
+        assert!(has_run(&path, &[("それ", 1006970), ("は", 2028920)]), "{sentence}: {path:?}");
+    }
+}
+
+/// The longer set phrases that start with それは, and そりゃ / そりゃあ of
+/// the same entry, stay one word.
+#[test]
+fn sore_wa_set_phrases_and_other_spellings_stay_one_word() {
+    for (sentence, text, seq) in [
+        ("それはそうと、この辺にいい食堂を知らないかね。", "それはそうと", 1982230),
+        ("それはそれは寒い日でした。", "それはそれは", 2261800),
+        ("それはないわね", "それはない", 2848309),
+        ("そりゃまた滅茶苦茶だな。", "そりゃ", 2134680),
+        ("みんなは、そりゃあすばらしいほど、りっぱになるんだよ。", "そりゃあ", 2134680),
+    ] {
+        let path = best_path_text_and_seq(sentence);
+        assert!(has_run(&path, &[(text, seq)]), "{sentence}: {path:?}");
+    }
+}

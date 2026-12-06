@@ -140,6 +140,14 @@ pub static FINAL_PRT: &[i32] = &[
     2130440, // ものか "as if!"; not in ichiran, where it also matches inside a clause
 ];
 
+/// Not in ichiran. Spellings, as `(seq, text)`, that are never one word and
+/// score 0 like [`SKIP_WORDS`]; the entry's other spellings are untouched.
+/// それは is それ + は in running text; as one word ichiran shows it as
+/// "very; extremely". そりゃ and そりゃあ of the same entry stay.
+pub static KANI_SKIP_SPELLINGS: &[(i32, &str)] = &[
+    (2134680, "それは"),
+];
+
 /// Not in ichiran. Kanji spellings, as `(seq, text)`, that do not get the
 /// minimum score every kanji word has (`dict.lisp:921-922`). With it, the
 /// rare spelling 彼の of あの / かの scores 40 and beats 彼 (かれ) + の.

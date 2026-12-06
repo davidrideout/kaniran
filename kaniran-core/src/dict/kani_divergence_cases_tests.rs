@@ -137,6 +137,12 @@ fn b21_cases() {
     check_cases("B21");
 }
 
+/// それは is それ + は.
+#[test]
+fn b07_cases() {
+    check_cases("B07");
+}
+
 /// Rewrites the expected words of every case from the current output. Run
 /// it only after a deliberate change, then read the diff of the case file:
 /// `cargo test -p kaniran-core --lib -- --ignored write_divergence_cases`
