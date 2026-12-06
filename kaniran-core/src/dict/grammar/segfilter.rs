@@ -6,7 +6,7 @@ use crate::dict::grammar::synergy::{
     filter_in_seq_set, filter_in_seq_set_simple, filter_is_compound_end,
     filter_is_compound_end_text, filter_is_conjugation, Synergy, NOUN_PARTICLES,
 };
-use crate::dict::kani_lite_segment::KaniLiteSegment;
+use crate::dict::kani_lite_segment::{KaniLiteSegment, POS_NOUN};
 use crate::dict::kani_lite_segment_list::{make_kani_lite_segment_list_from, KaniLiteSegmentList};
 use crate::dict::kani_seg_split_enum::KaniSegSplitEnum;
 use smallvec::SmallVec;
@@ -87,6 +87,10 @@ pub static SEGFILTER_LIST: &[SegFilter] = &[
     segfilter_n,
     segfilter_tsu_iru,
     segfilter_aux_verb,
+    kani_segfilter_mono_no, // not in ichiran
+    kani_segfilter_mono_particle, // not in ichiran
+    kani_segfilter_short_long_vowel_word, // not in ichiran
+    kani_segfilter_rashii_tail, // not in ichiran
 ];
 
 /// Port of `ichiran/dict:get-penalties` (`dict-grammar.lisp:1011-1016`).
@@ -576,6 +580,8 @@ fn segfilter_trigger_seqs() -> &'static [i32] {
             N_SEQS,
             IRU_SEQS,
             AUX_VERBS,
+            KANI_MONO_NO_SEQS,
+            KANI_MONO_PARTICLE_SEQS,
         ] {
             seqs.extend_from_slice(set);
         }
@@ -602,6 +608,8 @@ fn seg_right_may_fire(seg_right: &KaniLiteSegmentList) -> bool {
             || segment.conj_types.contains(&SUKIYOKI_CONJ_TYPE)
             || segment.text.starts_with(E_CHAR)
             || segment.text.starts_with(KU_CHAR)
+            || kani_is_short_long_vowel_word(segment)
+            || kani_is_rashii_tail(segment)
             || segment
                 .compound_end_text
                 .as_deref()
@@ -695,6 +703,139 @@ pub fn segfilter_mononi(
         seg_right,
         |s| !inner(s),
         filter_in_seq_set(MONONI_SEQS),
+        true,
+    )
+}
+
+const KANI_MONO_NO_SEQS: &[i32] = &[2029030];
+
+/// A noun that is neither a conjugated form nor a compound: 猫耳, 時代劇.
+fn kani_is_bare_noun(segment: &Arc<KaniLiteSegment>) -> bool {
+    (segment.pos & POS_NOUN) != 0
+        && segment.conj_types.is_empty()
+        && segment.compound_end_seq.is_none()
+}
+
+/// Not in ichiran, where ものの (2029030) is never a word. Keeps ものの
+/// "although" only when the word before it is not a bare noun:
+/// 猫耳ものの『綿の国星』 stays 猫耳 + もの + の.
+pub fn kani_segfilter_mono_no(
+    seg_left: Option<&Arc<KaniLiteSegmentList>>,
+    seg_right: &Arc<KaniLiteSegmentList>,
+) -> Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>> {
+    def_segfilter_must_follow_body(
+        seg_left,
+        seg_right,
+        |segment| !kani_is_bare_noun(segment),
+        filter_in_seq_set(KANI_MONO_NO_SEQS),
+        false,
+    )
+}
+
+const KANI_MONO_PARTICLE_SEQS: &[i32] = &[2780660];
+
+const KANI_DA_SEQS: &[i32] = &[
+    2089020, // だ
+    2849387, // のだ / んだ
+    2140410, // なのだ / なんだ
+];
+
+/// Plain だ (not a past form such as 遊んだ) or a polite ending: だ, んだ,
+/// です, なんです, ありません, なります.
+fn kani_ends_in_copula_or_polite_form(segment: &Arc<KaniLiteSegment>) -> bool {
+    let text: &str = &segment.text;
+    (text.ends_with('だ') && filter_in_seq_set(KANI_DA_SEQS)(segment))
+        || text.ends_with("です")
+        || text.ends_with("ます")
+        || text.ends_with("ません")
+}
+
+/// Not in ichiran, where the particle もの (2780660) competes with the noun
+/// everywhere and wins at the end of a clause. Keeps the particle spelled
+/// もの only right after だ or a polite ending (大統領だもの); elsewhere もの
+/// is the noun. The もん spelling is not filtered.
+pub fn kani_segfilter_mono_particle(
+    seg_left: Option<&Arc<KaniLiteSegmentList>>,
+    seg_right: &Arc<KaniLiteSegmentList>,
+) -> Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>> {
+    let is_particle = filter_in_seq_set(KANI_MONO_PARTICLE_SEQS);
+    def_segfilter_must_follow_body(
+        seg_left,
+        seg_right,
+        kani_ends_in_copula_or_polite_form,
+        |segment| is_particle(segment) && &*segment.text == "もの",
+        false,
+    )
+}
+
+/// Particles and auxiliaries spelled kana + ー that follow other words.
+const KANI_LONG_VOWEL_PARTICLE_SEQS: &[i32] = &[
+    2029080, // ねー (ね)
+    2841117, // ねー (ない)
+    2029110, // なー
+    2853599, // よー
+];
+
+/// One hiragana character followed only by ー, and not a particle: あー,
+/// えー, はー, もー.
+fn kani_is_short_long_vowel_word(segment: &Arc<KaniLiteSegment>) -> bool {
+    let mut characters = segment.text.chars();
+    characters.next().is_some_and(|first| ('ぁ'..='ゖ').contains(&first))
+        && characters.next() == Some('ー')
+        && characters.all(|character| character == 'ー')
+        && !filter_in_seq_set(KANI_LONG_VOWEL_PARTICLE_SEQS)(segment)
+}
+
+/// Not in ichiran, where these words score below the cutoff and never
+/// appear. Keeps a one-character interjection lengthened with ー only at
+/// the start of a chunk (あー、そうか); anywhere else the ー lengthens the
+/// word before it (作曲家はー stays 作曲家 + は + ー).
+pub fn kani_segfilter_short_long_vowel_word(
+    seg_left: Option<&Arc<KaniLiteSegmentList>>,
+    seg_right: &Arc<KaniLiteSegmentList>,
+) -> Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>> {
+    if seg_right.start == 0 {
+        return None;
+    }
+    def_segfilter_must_follow_body(
+        seg_left,
+        seg_right,
+        |_| false,
+        kani_is_short_long_vowel_word,
+        false,
+    )
+}
+
+const KANI_PLURAL_RA_SEQ: i32 = 2067770;
+
+/// Text that turns a preceding ら into らしい or one of its forms: しい,
+/// しく, しさ, しき, しからぬ, しかった, しければ.
+fn kani_is_rashii_tail(segment: &Arc<KaniLiteSegment>) -> bool {
+    let text: &str = &segment.text;
+    text.starts_with('し')
+        && (matches!(text, "しい" | "しく" | "しさ" | "しき" | "しきもの")
+            || text.starts_with("しから")
+            || text.starts_with("しかっ")
+            || text.starts_with("しけれ"))
+}
+
+/// Not in ichiran. Drops しい, しく, しからぬ and the like right after a
+/// word built with the plural suffix ら, so 花嫁らしからぬ is 花嫁 +
+/// らしからぬ and not 花嫁ら + しからぬ (叱る).
+pub fn kani_segfilter_rashii_tail(
+    seg_left: Option<&Arc<KaniLiteSegmentList>>,
+    seg_right: &Arc<KaniLiteSegmentList>,
+) -> Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>> {
+    // Only a word that ends where the tail starts can block it; after
+    // unknown text (厳しく with an unmatched 嚴) the tail stays.
+    if !seg_left.is_some_and(|left| left.end == seg_right.start) {
+        return None;
+    }
+    def_segfilter_must_follow_body(
+        seg_left,
+        seg_right,
+        |segment| segment.compound_end_seq != Some(KANI_PLURAL_RA_SEQ),
+        kani_is_rashii_tail,
         true,
     )
 }

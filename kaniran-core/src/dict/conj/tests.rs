@@ -656,3 +656,20 @@ mod simplify_reading_list {
         }
     }
 }
+
+mod kani_ignored_conj_links {
+    use crate::dict::conj::*;
+
+    /// The particles な (2029110) and よ (2029090) report no conjugation
+    /// rows, for scoring and for display.
+    #[test]
+    fn particles_na_and_yo_have_no_conj_rows() {
+        let ctx = crate::test_support::shared_ctx();
+        for (seq, text) in [(2029110, "な"), (2029090, "よ")] {
+            let scoring_rows = get_conj_data(&ctx, seq, FromOrConjIds::All, &[text]).unwrap();
+            assert!(scoring_rows.is_empty(), "{text}: {scoring_rows:?}");
+            let display_rows = select_conjs(&ctx, seq, None).unwrap();
+            assert!(display_rows.is_empty(), "{text}: {display_rows:?}");
+        }
+    }
+}

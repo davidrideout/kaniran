@@ -13,8 +13,8 @@ use crate::dict::counters::methods::{
 };
 use crate::dict::dao::{Entry, SimpleText, WordConjugations};
 use crate::dict::errata::{
-    semi_final_prt, skip_by_conj_data, test_conj_prop, COPULAE, FINAL_PRT, NON_FINAL_PRT,
-    SKIP_WORDS, WEAK_CONJ_FORMS,
+    semi_final_prt, skip_by_conj_data, test_conj_prop, COPULAE, FINAL_PRT,
+    KANI_NO_KANJI_MINIMUM, NON_FINAL_PRT, SKIP_WORDS, WEAK_CONJ_FORMS,
 };
 use crate::dict::kani_word::{KaniSimpleTextDispatchEnum, KaniWordDispatchEnum};
 use crate::dict::scoring::score::{
@@ -47,7 +47,8 @@ pub fn calc_score(
         //                                 :score-mod (score-mod reading)))
         let base: &KaniWordDispatchEnum = score_base(comp);
         let compound_text: Cow<'_, str> = text_fn(reading);
-        let use_length_rec: Option<i32> = Some(mora_length(&compound_text) as i32);
+        // ichiran: (mora-length (text reading))
+        let use_length_rec: Option<i32> = Some(kani_mora_length(&compound_text) as i32);
         let score_mod_rec: Option<&ScoreMod> = Some(&comp.score_mod);
 
         // dict.lisp:785 (multiple-value-bind (score info) (apply 'calc-score args))
@@ -118,7 +119,8 @@ pub fn calc_score(
     let katakana_p = !kanji_p && count_char_class(&true_text(reading), CharClass::KatakanaUniq) > 0;
     let text: String = text_fn(reading).into_owned();
     let n_kanji = count_char_class(&text, CharClass::Kanji) as i32;
-    let len: usize = mora_length(&text).max(1);
+    // ichiran: (max 1 (mora-length text))
+    let len: usize = kani_mora_length(&text).max(1);
 
     // dict.lisp:801 (seq (the (or null fixnum) (seq reading)))
     //   — counter-text without source returns nil; simple-text always integer.
@@ -386,6 +388,9 @@ pub fn calc_score(
                 cond_b || cond_c || cond_d
             }
         };
+        // not in ichiran: a dictionary reading spelled with ー (うーん, あー) has
+        // no kanji form and is primary like the entry's first reading (ううん, ああ)
+        primary_p = primary_p || (root_p && kani_hiragana_long_vowel_marks(&text) > 0);
     }
 
     // dict.lisp:890-895 (when primary-p (incf score …))
@@ -460,7 +465,13 @@ pub fn calc_score(
         score = (len as i32).max(score);
     }
     // dict.lisp:921-924 (when kanji-p ...)
-    if kanji_p {
+    // not in ichiran: the KANI_NO_KANJI_MINIMUM spellings skip this block
+    let kani_no_kanji_minimum = seq.is_some_and(|entry_seq| {
+        KANI_NO_KANJI_MINIMUM
+            .iter()
+            .any(|(listed_seq, listed_text)| *listed_seq == entry_seq && *listed_text == text)
+    });
+    if kanji_p && !kani_no_kanji_minimum {
         score = (if is_arch { 3 } else { 5 }).max(score);
         if long_p && (n_kanji > 1 || len > 4) {
             score += 2;
@@ -544,7 +555,8 @@ pub fn calc_score(
                     let ptext: Cow<'_, str> = text_fn(part);
                     let plen: usize = ptext.chars().count();
                     slen += plen;
-                    let pmlen: usize = mora_length(&ptext);
+                    // ichiran: (mora-length (text part))
+                    let pmlen: usize = kani_mora_length(&ptext);
                     smlen += pmlen;
 
                     // dict.lisp:962-965 (if (and last (> slen (length text)))
@@ -645,6 +657,30 @@ pub fn calc_score(
         score
     };
     Ok((final_score, Some(info)))
+}
+
+/// Number of ー that lengthen a hiragana character: 1 in うーん, 2 in
+/// えーーっと, 0 in コーヒー.
+fn kani_hiragana_long_vowel_marks(text: &str) -> usize {
+    let mut count = 0;
+    let mut after_hiragana = false;
+    for character in text.chars() {
+        if character == 'ー' {
+            if after_hiragana {
+                count += 1;
+            }
+        } else {
+            after_hiragana = ('ぁ'..='ゖ').contains(&character);
+        }
+    }
+    count
+}
+
+/// Not in ichiran, whose `mora-length` never counts ー. Here ー after a
+/// hiragana character is one mora, so うーん is as long as ううん. ー in a
+/// katakana word is still not counted.
+fn kani_mora_length(text: &str) -> usize {
+    mora_length(text) + kani_hiragana_long_vowel_marks(text)
 }
 
 /// `(ceiling a b)` first return value for positive `a` and positive `b`.

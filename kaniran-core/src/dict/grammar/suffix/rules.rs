@@ -961,6 +961,21 @@ pub fn suffix_garu(
     def_simple_suffix_body(ctx, primary_words, root, suf, kf, &opts)
 }
 
+/// A root that ends in kanji and has two or more characters (学生, 関係者),
+/// or ends in katakana and has three or more (メンバー, スタッフ). Shorter
+/// roots are left out: one kanji + ら is usually a verb stem (知ら, 乗ら),
+/// and two katakana are usually the tail of a foreign name (コーシーら).
+/// Roots ending in hiragana are left out because the ら usually starts
+/// から or なら (何か + ら).
+fn kani_takes_plural_ra(root: &str) -> bool {
+    let length = root.chars().count();
+    match root.chars().next_back() {
+        Some(last) if last == '々' || ('一'..='鿿').contains(&last) => length >= 2,
+        Some(last) if ('ァ'..='ヿ').contains(&last) => length >= 3,
+        _ => false,
+    }
+}
+
 /// Port of `ichiran/dict:suffix-ra` (`dict-grammar.lisp:504`).
 ///
 /// Handles the pluralizing ～ら on a root not already ending in ら:
@@ -971,6 +986,7 @@ pub fn suffix_ra(
     suffix: &str,
     kf: &KanaText,
 ) -> Result<Vec<CompoundText>, crate::conn::KaniDbError> {
+    let mut kani_noun_root = false;
     // dict-grammar.lisp:505 — (unless (alexandria:ends-with-subseq "ら" root) …)
     let primary_words: Vec<PrimaryWord> = if root.ends_with('ら') {
         Vec::new()
@@ -999,7 +1015,7 @@ pub fn suffix_ra(
 
         // dict-grammar.lisp:507 — (find-word-seq root 1580640).
         // `or` falls through to this when `or-as-hiragana` returned nil.
-        let words: Vec<KaniWordDispatchEnum> = match from_pn {
+        let mut words: Vec<KaniWordDispatchEnum> = match from_pn {
             Some(words) => words,
             None => match find_word_seq(ctx, root, &[1580640])? {
                 WordSeqRows::Kana(rows) => {
@@ -1010,13 +1026,27 @@ pub fn suffix_ra(
                 }
             },
         };
+        // not in ichiran, which stops at pronouns and 人: 関係者ら, 学生ら
+        if words.is_empty() && kani_takes_plural_ra(root) {
+            words = match find_word_with_pos(ctx, root, &["n"])? {
+                WordWithPosRows::Kana(rows) => {
+                    rows.into_iter().map(KaniWordDispatchEnum::Kana).collect()
+                }
+                WordWithPosRows::Kanji(rows) => {
+                    rows.into_iter().map(KaniWordDispatchEnum::Kanji).collect()
+                }
+            };
+            kani_noun_root = !words.is_empty();
+        }
         words.into_iter().map(PrimaryWord::from).collect()
     };
 
     // dict-grammar.lisp:504 — (:connector "" :score 1), :stem 0 default.
+    // not in ichiran: after a noun the score is -4, which cancels the length
+    // bonus for the added ら, so 女の子 + らしい outranks 女の子ら + しい
     let opts = DefSimpleSuffixOpts {
         stem: 0,
-        score: ScoreMod::Single(1),
+        score: ScoreMod::Single(if kani_noun_root { -4 } else { 1 }),
         connector: "",
         patch: None,
     };

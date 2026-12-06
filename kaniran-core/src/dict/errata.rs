@@ -113,7 +113,7 @@ pub static SKIP_WORDS: &[i32] = &[
     2760890, // 三箱
     2831062, // てる
     2831063, // てく
-    2029030, // ものの
+    // 2029030 ものの is skipped in ichiran; here it is in FINAL_PRT
     2568020, // せる
     900000,  // たそう
     2827357, // まう
@@ -136,6 +136,16 @@ pub static FINAL_PRT: &[i32] = &[
     2201380, // わい
     2722170, // のう
     2751630, // かいな
+    2029030, // ものの "although"; not in ichiran, which skips it everywhere
+    2130440, // ものか "as if!"; not in ichiran, where it also matches inside a clause
+];
+
+/// Not in ichiran. Kanji spellings, as `(seq, text)`, that do not get the
+/// minimum score every kanji word has (`dict.lisp:921-922`). With it, the
+/// rare spelling 彼の of あの / かの scores 40 and beats 彼 (かれ) + の.
+pub static KANI_NO_KANJI_MINIMUM: &[(i32, &str)] = &[
+    (1000420, "彼の"), // あの
+    (2845746, "彼の"), // かの
 ];
 
 /// Port of `ichiran/dict:*semi-final-prt*` (`dict-errata.lisp:1196`).

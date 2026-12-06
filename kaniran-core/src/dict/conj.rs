@@ -48,6 +48,21 @@ pub fn no_conj_data(ctx: &KaniranContext, seq: i32) -> bool {
     ctx.no_conj_data.contains(&seq)
 }
 
+/// Conjugation links kaniran ignores, as `(seq, from)` pairs. The loader
+/// attaches a generated form to an existing entry with the same kana, which
+/// makes these two particles conjugations of unrelated adjectives. ichiran
+/// keeps both links; its errata deletes the same kind of link for an older
+/// ない entry (`dict-errata.lisp:561`).
+pub static KANI_IGNORED_CONJ_LINKS: &[(i32, i32)] = &[
+    (2029110, 2861097), // な (particle) as the adjective stem of ない (emphatic suffix)
+    (2029090, 2820690), // よ (particle) as the adjective stem of いい
+];
+
+fn kani_drop_ignored_conj_links(mut conjs: Vec<Conjugation>) -> Vec<Conjugation> {
+    conjs.retain(|conj| !KANI_IGNORED_CONJ_LINKS.contains(&(conj.seq, conj.seq_from)));
+    conjs
+}
+
 /// Transliteration of `ichiran/dict:get-conj-data` (`dict.lisp:340`).
 ///
 /// Walks the `conjugation` table for one `seq`, joins each row to its
@@ -88,6 +103,8 @@ pub fn get_conj_data(
         FromOrConjIds::From(from) => ctx.store.conjs_by_seq_and_from(seq, *from)?,
         FromOrConjIds::Root => unreachable!("filtered out at the top of the function"),
     };
+    // not in ichiran
+    let conjs = kani_drop_ignored_conj_links(conjs);
 
     let mut out: Vec<ConjData> = Vec::new();
     for conj in conjs {
@@ -135,12 +152,16 @@ pub fn select_conjs(
         // (if conj-ids …) truthy branch
         Some(WordConjugations::Root) => Ok(Vec::new()),
         // (select-dao 'conjugation (:and (:= 'seq seq) (:in 'id (:set conj-ids))))
-        Some(WordConjugations::Ids(ids)) => ctx.store.conjs_by_seq_and_ids(seq, ids),
+        Some(WordConjugations::Ids(ids)) => ctx
+            .store
+            .conjs_by_seq_and_ids(seq, ids)
+            .map(kani_drop_ignored_conj_links),
         // (or (select-dao … (:is-null 'via)) (select-dao … seq))
         None => {
-            let with_null_via: Vec<Conjugation> = ctx.store.conjs_by_seq_via_null(seq)?;
+            let with_null_via: Vec<Conjugation> =
+                kani_drop_ignored_conj_links(ctx.store.conjs_by_seq_via_null(seq)?);
             if with_null_via.is_empty() {
-                ctx.store.conjs_by_seq(seq)
+                ctx.store.conjs_by_seq(seq).map(kani_drop_ignored_conj_links)
             } else {
                 Ok(with_null_via)
             }

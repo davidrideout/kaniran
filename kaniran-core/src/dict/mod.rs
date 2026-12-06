@@ -26,3 +26,5 @@ pub mod word_info;
 pub mod senses;
 pub mod word_info_str;
 pub mod find_word_info;
+#[cfg(test)]
+mod kani_divergence_tests;

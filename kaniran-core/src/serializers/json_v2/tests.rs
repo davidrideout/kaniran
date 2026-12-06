@@ -392,14 +392,20 @@ fn word_token<'a>(value: &'a Value, text: &str) -> &'a Value {
 
 #[test]
 fn a_real_entry_is_reported_even_when_it_also_matches_a_conjugation() {
-    // v1 gives よ the particle's id 2029090 and also lists it as a form of
-    // いい (2820690); the root stays in the analysis. 待って is a generated
+    // v1 gives もらい the id 2828389 (貰い "tip") and also lists it as a form
+    // of 貰う (1535910); the root stays in the analysis. 待って is a generated
     // conjugation (10294839), so it reports its root 待つ.
+    let value = render_limit_5("私は鍵をもらい、二階の部屋へ行った。");
+    let morai = word_token(&value, "もらい");
+    assert_eq!(morai["entry"], 2828389);
+    assert_eq!(morai["conjugation"][0]["entry"], 1535910);
+    assert_eq!(morai["conjugation"][0]["base_form"], "貰う");
+    assert_entry_integrity(&value);
+
     let value = render_limit_5("まあ 待ってよ");
     let yo = word_token(&value, "よ");
     assert_eq!(yo["entry"], 2029090);
-    assert_eq!(yo["conjugation"][0]["entry"], 2820690);
-    assert_eq!(yo["conjugation"][0]["base_form"], "いい");
+    assert!(yo.get("conjugation").is_none());
 
     let matte = word_token(&value, "待って");
     assert_eq!(matte["entry"], 1410590);

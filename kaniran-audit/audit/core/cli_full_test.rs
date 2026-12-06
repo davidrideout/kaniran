@@ -138,6 +138,53 @@ fn normalize(v: &Value) -> Value {
     }
 }
 
+/// One `conj` element that kaniran no longer reports for one entry.
+///
+/// DroppedConj {
+///     seq: 2029110,                 // the particle な
+///     reading: "ない",              // base form the element names
+///     pos: "adj-i",
+///     conj_type: "Adjective Stem",
+/// }
+struct DroppedConj {
+    seq: i64,
+    reading: &'static str,
+    pos: &'static str,
+    conj_type: &'static str,
+}
+
+/// Label-only divergences from ichiran: kaniran ignores these conjugation
+/// links (`KANI_IGNORED_CONJ_LINKS` in kaniran-core `dict/conj.rs`), so the
+/// matching element is removed from ichiran's output before comparison.
+/// Every other difference in the same sentence still fails.
+const DROPPED_CONJS: &[DroppedConj] = &[
+    DroppedConj { seq: 2029110, reading: "ない", pos: "adj-i", conj_type: "Adjective Stem" },
+    DroppedConj { seq: 2029090, reading: "いい", pos: "adj-ix", conj_type: "Adjective Stem" },
+];
+
+fn is_dropped_conj(rule: &DroppedConj, conj: &Value) -> bool {
+    conj.get("reading").and_then(Value::as_str) == Some(rule.reading)
+        && conj.get("prop") == Some(&json!([{"pos": rule.pos, "type": rule.conj_type}]))
+        && conj.get("via").is_none()
+}
+
+/// Remove every [`DROPPED_CONJS`] element from ichiran's output.
+fn drop_ignored_conjs(expected: &mut Value) {
+    match expected {
+        Value::Array(items) => items.iter_mut().for_each(drop_ignored_conjs),
+        Value::Object(map) => {
+            let seq = map.get("seq").and_then(Value::as_i64);
+            if let Some(rule) = DROPPED_CONJS.iter().find(|rule| Some(rule.seq) == seq) {
+                if let Some(Value::Array(conjs)) = map.get_mut("conj") {
+                    conjs.retain(|conj| !is_dropped_conj(rule, conj));
+                }
+            }
+            map.values_mut().for_each(drop_ignored_conjs);
+        }
+        _ => {}
+    }
+}
+
 fn audit_one(ctx: &KaniranContext, row: &CapturedRow) -> Result<(), String> {
     let text = row
         .args
@@ -147,8 +194,9 @@ fn audit_one(ctx: &KaniranContext, row: &CapturedRow) -> Result<(), String> {
     let expected_str = single_result(&row.result)?
         .as_str()
         .ok_or("result not a string")?;
-    let expected: Value =
+    let mut expected: Value =
         serde_json::from_str(expected_str).map_err(|e| format!("expected JSON parse failed: {e}"))?;
+    drop_ignored_conjs(&mut expected);
 
     let actual = full_json(ctx, text).map_err(|e| e.to_string())?;
 

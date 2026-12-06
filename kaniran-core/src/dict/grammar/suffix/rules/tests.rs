@@ -3118,13 +3118,31 @@ mod suffix_ra {
         assert_eq!(got, expected);
     }
 
-    /// REPL RA4: `(suffix-ra "青空" "ら" kf-ra)` → 0 (青空 has no
-    /// `pn` sense and 1580640 is the seq of 等, not 青空).
+    /// REPL RA4: `(suffix-ra "青空" "ら" kf-ra)` → 0 in ichiran (青空 has
+    /// no `pn` sense and 1580640 is the seq of 人, not 青空). kaniran
+    /// also accepts a noun of two or more characters ending in kanji or
+    /// katakana, so 青空 (1381470) is the primary of one compound.
     #[test]
-    fn ra4_kanji_no_pn_no_fallback_seq() {
+    fn ra4_kani_kanji_noun_root() {
         let ctx = ctx();
         let kf = kf_ra();
         let result = suffix_ra(&ctx, "青空", "ら", &kf).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].text, "青空ら");
+        assert!(matches!(result[0].score_mod, ScoreMod::Single(-4)));
+        match &*result[0].primary {
+            KaniWordDispatchEnum::Kanji(k) => assert_eq!(k.seq, 1381470),
+            other => panic!("expected Kanji primary, got {:?}", other),
+        }
+    }
+
+    /// 何か is a noun, but a root ending in hiragana takes no ら: 何から is
+    /// 何 + から.
+    #[test]
+    fn ra4_kani_root_ending_in_hiragana_takes_no_ra() {
+        let ctx = ctx();
+        let kf = kf_ra();
+        let result = suffix_ra(&ctx, "何か", "ら", &kf).unwrap();
         assert!(result.is_empty());
     }
 
