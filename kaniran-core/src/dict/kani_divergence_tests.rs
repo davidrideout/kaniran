@@ -630,3 +630,69 @@ fn sore_wa_set_phrases_and_other_spellings_stay_one_word() {
         assert!(has_run(&path, &[(text, seq)]), "{sentence}: {path:?}");
     }
 }
+
+/// A katakana run that is itself a dictionary word is not cut in two.
+#[test]
+fn katakana_run_that_is_a_word_stays_whole() {
+    // ichiran: コント + ローラ, フロント + デスク, ハイ + テンション, クラシック + カー
+    // (findings 11-048, 11-041, 16-041, 18-045)
+    for (sentence, text, seq) in [
+        (
+            "コントローラはすべての主要な画像の獲得のパッケージとまた互換性があり、いろいろソフトウェアドライバおよびプログラミングの例と来ます。",
+            "コントローラ",
+            1052820,
+        ),
+        ("フロントデスクで鍵を求めてから、私は自分の階までエレベーターに乗った。", "フロントデスク", 2003710),
+        ("それでも、やっぱり結婚式独特のハイテンションで、会えば思い出話に花が咲きます。", "ハイテンション", 2229390),
+        ("どんなに高くてもあのクラシックカーを手に入れたい。", "クラシックカー", 1044030),
+    ] {
+        let path = best_path_text_and_seq(sentence);
+        assert!(has_run(&path, &[(text, seq)]), "{sentence}: {path:?}");
+    }
+}
+
+/// The rule leaves alone a run that is not a dictionary word, and a word
+/// that takes in the whole run and more.
+#[test]
+fn katakana_runs_outside_the_whole_word_rule_are_unchanged() {
+    // マイクロコントローラ is not an entry: cut as in ichiran (finding 17-031)
+    let path = best_path_text_and_seq("これが68000CPUコアを使用した最初のマイクロコントローラだった。");
+    assert!(
+        has_run(&path, &[("マイクロ", 1126600), ("コント", 1052740), ("ローラ", 2870232)]),
+        "{path:?}"
+    );
+
+    // ソフトウェアドライバ is not an entry: two words, as in ichiran
+    let path = best_path_text_and_seq(
+        "コントローラはすべての主要な画像の獲得のパッケージとまた互換性があり、いろいろソフトウェアドライバおよびプログラミングの例と来ます。",
+    );
+    assert!(has_run(&path, &[("ソフトウェア", 1075510), ("ドライバ", 1088560)]), "{path:?}");
+
+    // ビール is an entry, and 生ビール takes in the run and more
+    let path = best_path_text_and_seq("生ビールが安い。");
+    assert!(has_run(&path, &[("生ビール", 1378780)]), "{path:?}");
+
+    // a verb written with katakana and hiragana
+    let path = best_path_text_and_seq("いつも授業をサボって友人に代返を頼むような人は嫌いです。");
+    assert!(has_text_run(&path, &["を", "サボって", "友人"]), "{path:?}");
+}
+
+/// A word that covers part of a whole-word run and reaches outside it goes
+/// with the pieces.
+#[test]
+fn word_reaching_out_of_a_katakana_word_goes_with_the_pieces() {
+    // ichiran: アダルト + ゲーム業界
+    let path = best_path_text_and_seq(
+        "アダルトゲーム業界のクリエイターについては、後に他の様々な分野でクリエイターとしてシーンに登場するケースが見られる。",
+    );
+    assert!(has_run(&path, &[("アダルトゲーム", 2425340), ("業界", 1239380)]), "{path:?}");
+
+    // ichiran: タイム + スリップした; the する form is now built on the whole word
+    let path = best_path_text_and_seq("天文21年にタイムスリップしたかさねの前に現れたのは、");
+    assert!(has_text_run(&path, &["に", "タイムスリップした", "かさね"]), "{path:?}");
+
+    // ichiran: 電子メール + アドレス, which reads better; メールアドレス is an
+    // entry, so 電子メール goes
+    let path = best_path_text_and_seq("ログイン情報をお忘れの場合は、下記に電子メールアドレスを入力して下さい。");
+    assert!(has_run(&path, &[("電子", 1443320), ("メールアドレス", 2017400)]), "{path:?}");
+}

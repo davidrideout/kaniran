@@ -143,6 +143,12 @@ fn b07_cases() {
     check_cases("B07");
 }
 
+/// A katakana run that is itself a dictionary word is not cut in two.
+#[test]
+fn b09_cases() {
+    check_cases("B09");
+}
+
 /// Rewrites the expected words of every case from the current output. Run
 /// it only after a deliberate change, then read the diff of the case file:
 /// `cargo test -p kaniran-core --lib -- --ignored write_divergence_cases`

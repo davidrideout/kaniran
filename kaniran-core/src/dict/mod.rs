@@ -4,6 +4,7 @@
 pub mod kani_conj_form;
 pub mod kani_explanatory_n;
 pub mod kani_katakana_fallback;
+pub mod kani_katakana_whole_word;
 pub mod kani_lite_segment;
 pub mod kani_lite_segment_list;
 pub mod kani_lite_top_array;

@@ -13,6 +13,7 @@ use crate::dict::kani_seg_split_enum::KaniSegSplitEnum;
 use crate::dict::grammar::suffix::resolve::{find_word_suffix, get_suffix_map};
 use crate::dict::grammar::synergy::Synergy;
 use crate::dict::kani_lite_segment_list::KaniLiteSegmentList;
+use crate::dict::kani_katakana_whole_word::kani_keep_katakana_words_whole;
 use crate::dict::kani_unknown_katakana_run::kani_keep_unknown_katakana_runs_whole;
 use crate::dict::kani_word_cover::KaniWordCover;
 use crate::dict::kani_lite_top_array::{
@@ -461,6 +462,8 @@ pub fn join_substring_words(
             });
         }
     }
+    // Not in ichiran: a katakana run that is itself a word is not cut up.
+    kani_keep_katakana_words_whole(str, &mut sls);
     // Not in ichiran: a katakana run with an unread piece is one unknown word.
     kani_keep_unknown_katakana_runs_whole(str, &mut sls);
     Ok(sls)
