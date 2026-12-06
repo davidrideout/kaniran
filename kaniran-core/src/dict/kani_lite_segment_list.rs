@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use super::kani_lite_segment::KaniLiteSegment;
 use super::kani_lite_top_array::KaniLiteTopArray;
+use super::kani_word_cover::KaniWordCover;
 use super::path::SegmentList;
 use super::scoring::score::Segment;
 
@@ -17,6 +18,9 @@ pub struct KaniLiteSegmentList {
     pub matches: usize,
     pub segments: Vec<Arc<KaniLiteSegment>>,
     pub top: Option<Arc<KaniLiteTopArray>>,
+    /// Not in ichiran: what dictionary words cover in this list's chunk.
+    /// `None` outside the path search.
+    pub word_cover: Option<Arc<KaniWordCover>>,
 }
 
 impl KaniLiteSegmentList {
@@ -36,7 +40,20 @@ impl KaniLiteSegmentList {
             matches: source.matches,
             segments,
             top: None,
+            word_cover: None,
         }
+    }
+
+    /// Not in ichiran. True when unknown text lies right before this list:
+    /// the text from `from` up to the list's start is not empty and
+    /// dictionary words do not cover it. `from` is the end of the word
+    /// before it on the path, or 0.
+    pub fn kani_follows_unknown_text(&self, from: usize) -> bool {
+        from != self.start
+            && !self
+                .word_cover
+                .as_ref()
+                .is_some_and(|cover| cover.covers(from, self.start))
     }
 
     /// Materialize a full [`SegmentList`] for export at
@@ -71,5 +88,6 @@ pub fn make_kani_lite_segment_list_from(
         end: old.end,
         top: old.top.clone(),
         matches: old.matches,
+        word_cover: old.word_cover.clone(),
     }
 }

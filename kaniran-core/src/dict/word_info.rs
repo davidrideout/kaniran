@@ -7,6 +7,7 @@ use crate::dict::accessors::{
 };
 use crate::dict::counters::methods::{seq, value_string};
 use crate::dict::dao::{KanaText, KanjiText, WordConjugations};
+use crate::dict::kani_explanatory_n::kani_explanatory_n;
 use crate::dict::kani_word::KaniWordDispatchEnum;
 use crate::dict::path::{
     find_best_path, find_word_full, join_substring_words, CounterArg, PathElement, SegmentList,
@@ -558,16 +559,22 @@ pub fn fill_segment_path(
 
     // dict.lisp:1396-1403 (loop ... for segment-list in path
     //   when (typep segment-list 'segment-list) ...)
-    for element in path.iter() {
-        let PathElement::SegmentList(sl) = element else {
-            continue;
-        };
+    let segment_lists: Vec<&SegmentList> = path
+        .iter()
+        .filter_map(|element| match element {
+            PathElement::SegmentList(sl) => Some(sl),
+            PathElement::Synergy(_) => None,
+        })
+        .collect();
+    for (position, sl) in segment_lists.iter().copied().enumerate() {
         // dict.lisp:1399-1400 (when start > idx, push gap)
         if sl.start > idx {
             result.push(make_substr_gap(str, idx, sl.start));
         }
         // dict.lisp:1402 (push (word-info-from-segment-list segment-list) result)
         let wi = word_info_from_segment_list(ctx, sl)?;
+        // Not in ichiran: ん after a predicate is shown as the particle の.
+        let wi = kani_explanatory_n(ctx, str, &segment_lists, position, wi)?;
         // dict.lisp:1403 (setf idx (segment-list-end segment-list))
         idx = sl.end;
         result.push(wi);

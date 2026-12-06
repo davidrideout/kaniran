@@ -114,8 +114,9 @@ mod find_word_full {
         assert_eq!(k.seq, 2302400);
     }
 
-    /// With as-hiragana on, ハイ returns its own kana row plus 13 proxy
-    /// rows wrapping the はい readings.
+    /// With as-hiragana on, ハイ returns its own kana row plus one proxy row
+    /// for the interjection はい (1010080). ichiran returns 13 proxy rows,
+    /// one per はい entry (灰, 肺, 杯 and so on).
     #[test]
     fn t8_as_hiragana_with_proxy_fallback() {
         let ctx = ctx();
@@ -124,16 +125,16 @@ mod find_word_full {
             .iter()
             .filter(|w| matches!(w, KaniWordDispatchEnum::Kana(_)))
             .count();
-        let proxy_count = r
+        let proxy_seqs: Vec<i32> = r
             .iter()
-            .filter(|w| matches!(w, KaniWordDispatchEnum::Proxy(_)))
-            .count();
-        // Exactly one own kana row; the proxy rows wrap the はい readings, whose
-        // count drifts by one between backends (the archive has an extra はい
-        // entry), so the total and proxy count carry that tolerance.
+            .filter_map(|w| match w {
+                KaniWordDispatchEnum::Proxy(proxy) => Some(proxy.source.seq()),
+                _ => None,
+            })
+            .collect();
         assert_eq!(kana_count, 1);
-        crate::test_support::assert_approx_equal(proxy_count as i32, 13, 1);
-        crate::test_support::assert_approx_equal(r.len() as i32, 14, 1);
+        assert_eq!(proxy_seqs, vec![1010080]);
+        assert_eq!(r.len(), 2);
     }
 
     /// With auto counter detection, 三本 returns the kanji word plus two

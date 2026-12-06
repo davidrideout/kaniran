@@ -2,9 +2,12 @@
 //! morphology / segmentation logic built on top of it.
 
 pub mod kani_conj_form;
+pub mod kani_explanatory_n;
+pub mod kani_katakana_fallback;
 pub mod kani_lite_segment;
 pub mod kani_lite_segment_list;
 pub mod kani_lite_top_array;
+pub mod kani_word_cover;
 pub mod kani_lite_top_array_item;
 pub mod kani_match_part;
 pub mod kani_reading_table;
@@ -28,3 +31,5 @@ pub mod word_info_str;
 pub mod find_word_info;
 #[cfg(test)]
 mod kani_divergence_tests;
+#[cfg(test)]
+mod kani_divergence_cases_tests;

@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 /// The v1 word objects of the top-scoring path for `sentence`, at beam
 /// limit 5, punctuation dropped.
-fn best_path_words(sentence: &str) -> Vec<Value> {
+pub(super) fn best_path_words(sentence: &str) -> Vec<Value> {
     let ctx = crate::test_support::shared_ctx();
     let segments = romanize_star_(&ctx, sentence, KaniRomanizeMethod::Kana, Some(5), |_, _| ())
         .expect("romanize_star_");
@@ -305,4 +305,224 @@ fn shiku_after_unknown_text_stays_one_word() {
         "町の中央の、四隣不相應に嚴しく土塀を繞した酒造屋と向ひ合つて、大きな茅葺の家に村役場の表札が出てゐる。",
     );
     assert!(path.iter().any(|(text, _seq)| text == "しく"), "{path:?}");
+}
+
+/// How many words of `path` are `text` with entry `seq`.
+fn count_words(path: &[(String, Option<i64>)], text: &str, seq: i64) -> usize {
+    path.iter()
+        .filter(|(word_text, word_seq)| word_text == text && *word_seq == Some(seq))
+        .count()
+}
+
+/// ん between a predicate and だ / です is the particle の (1469800), still
+/// spelled ん and still its own word.
+#[test]
+fn n_after_a_predicate_is_the_particle_no() {
+    // ichiran: 眺めた / ん [int] "yes; yeah" (2139720) / だ
+    let path = best_path_text_and_seq("昨日の夜、屋上から星を眺めたんだ。");
+    assert!(has_run(&path, &[("ん", 1469800), ("だ", 2089020)]), "{path:?}");
+
+    let path = best_path_text_and_seq("母は毎日とても忙しいんです。");
+    assert!(has_run(&path, &[("忙しい", 1519290), ("ん", 1469800), ("です", 1628500)]), "{path:?}");
+
+    let path = best_path_text_and_seq("何でトムは家にいないんだろう。");
+    assert!(has_run(&path, &[("ん", 1469800), ("だろう", 1928670)]), "{path:?}");
+
+    // both ん: 安くつく / ん / じゃない … 思う / ん / です
+    let path = best_path_text_and_seq("結果的には安くつくんじゃないかと思うんですよね。");
+    assert_eq!(count_words(&path, "ん", 1469800), 2, "{path:?}");
+    assert_eq!(count_words(&path, "ん", 2139720), 0, "{path:?}");
+}
+
+/// The same after noun + な, and after a て form that stands for てる.
+#[test]
+fn n_after_na_or_a_te_form_is_the_particle_no() {
+    // ichiran: 科学者 / な / ん [int] / だ
+    let path = best_path_text_and_seq("私たちは科学者なんだ。");
+    assert!(
+        has_run(&path, &[("科学者", 1192750), ("な", 2029110), ("ん", 1469800), ("だ", 2089020)]),
+        "{path:?}"
+    );
+
+    // ichiran: 隠れて / ん [int] / だ
+    let path = best_path_text_and_seq("僕今隠れてんだ。");
+    assert!(has_run(&path, &[("ん", 1469800), ("だ", 2089020)]), "{path:?}");
+}
+
+/// ん that is not the explanatory の keeps entry 2139720.
+#[test]
+fn n_elsewhere_keeps_its_own_entry() {
+    // な + ん at the start of a sentence is 何
+    let path = best_path_text_and_seq("なんだ、その意味深長なせき払いは?");
+    assert_eq!(count_words(&path, "ん", 1469800), 0, "{path:?}");
+
+    // は + な + ん is 何
+    let path = best_path_text_and_seq("これはなんでしょう?");
+    assert_eq!(count_words(&path, "ん", 1469800), 0, "{path:?}");
+
+    // 知って + ん + の: ん stands for る
+    let path = best_path_text_and_seq("知ってんの?");
+    assert!(has_run(&path, &[("ん", 2139720), ("の", 1469800)]), "{path:?}");
+
+    // negative ん after 見てられ
+    let path = best_path_text_and_seq("恥ずかしくて見てられん。");
+    assert_eq!(count_words(&path, "ん", 1469800), 0, "{path:?}");
+
+    // the interjection on its own
+    let path = best_path_text_and_seq("(蒲生)　鍋島 (鍋島)　ん?");
+    assert!(has_run(&path, &[("ん", 2139720)]), "{path:?}");
+}
+
+/// The same after a set phrase that ends in a plain form.
+#[test]
+fn n_after_a_set_phrase_is_the_particle_no() {
+    // っていう [conj]
+    let path = best_path_text_and_seq("あぁ お前がいつ本当の事ばかり 話してたっていうんだ?");
+    assert!(has_run(&path, &[("っていう", 2757880), ("ん", 1469800), ("だ", 2089020)]), "{path:?}");
+
+    // 変わった [adj-f]
+    let path = best_path_text_and_seq("世界は変わったんだ");
+    assert!(has_run(&path, &[("変わった", 1510690), ("ん", 1469800), ("だ", 2089020)]), "{path:?}");
+}
+
+/// The same after てもいい.
+#[test]
+fn n_after_te_mo_ii_is_the_particle_no() {
+    let path = best_path_text_and_seq("そなんに無理しなくてもいいんじゃない?ちゃんと休まないと、体を壊しちゃうよ。");
+    assert_eq!(count_words(&path, "ん", 1469800), 1, "{path:?}");
+}
+
+/// ん before ば is the old conditional (ずんば, べくんば), and て + ん + じゃん
+/// stands for てるじゃん: neither is の.
+#[test]
+fn n_before_ba_or_in_te_n_jan_keeps_its_own_entry() {
+    let path = best_path_text_and_seq(
+        "ソクラテス、雅典の子弟を迷はすの故を以て法廷に引かるゝや、曰く、我は雅典の光なり、罪すべくんば罪せよと。",
+    );
+    assert_eq!(count_words(&path, "ん", 1469800), 0, "{path:?}");
+
+    let path = best_path_text_and_seq("- 見たからに決まってんじゃん。");
+    assert_eq!(count_words(&path, "ん", 1469800), 0, "{path:?}");
+}
+
+/// A katakana name is not matched through the hiragana spelling of a verb,
+/// a kanji word, an expression or a longer particle.
+#[test]
+fn katakana_name_is_not_matched_through_hiragana() {
+    // ichiran: トム [v5m] "to be rich" (富む, 1496740)
+    let path = best_path_text_and_seq("トムはハンサムだ。");
+    assert_eq!(path[0], ("トム".to_string(), None), "{path:?}");
+
+    // ichiran: サトル [v5r] "to sense" (悟る, 1594950)
+    let path = best_path_text_and_seq("ヒノキオが自殺して サトルが死にそうなんだ！");
+    assert!(path.contains(&("サトル".to_string(), None)), "{path:?}");
+
+    // ichiran: ジャン [prt] "isn't it?" (じゃん, 2135280)
+    let path = best_path_text_and_seq(
+        "この童謡については他にも、ジャン・アランによる子供のためのピアノ教材用の2声カノンが出版されている。",
+    );
+    assert_eq!(count_words(&path, "ジャン", 2135280), 0, "{path:?}");
+
+    // ichiran: イアン "solace" (慰安, 1156900)
+    let path = best_path_text_and_seq("先日イアン・ゲイルのカルテを見た時");
+    assert!(path.contains(&("イアン".to_string(), None)), "{path:?}");
+
+    // ichiran: イラン tied between Iran (1021980), the castor oil plant
+    // (2826295) and [exp] "I don't need it" (要らん, 2719580)
+    let words = best_path_words(
+        "この時点ではイラン金融機関は合衆国の金融市場での直接の取引は禁止されたが、第三国を通じての取引は可能であった。",
+    );
+    let iran = words
+        .iter()
+        .find(|word| word["alternative"][0]["text"] == "イラン")
+        .unwrap_or_else(|| panic!("no tied word イラン in {words:?}"));
+    let mut seqs: Vec<i64> = iran["alternative"]
+        .as_array()
+        .expect("alternative")
+        .iter()
+        .filter_map(|alternative| alternative["seq"].as_i64())
+        .collect();
+    seqs.sort_unstable();
+    assert_eq!(seqs, vec![1021980, 2826295]);
+}
+
+/// A katakana word of five or more kana still matches a kanji word, and a
+/// refused katakana word is not cut into shorter dictionary words.
+#[test]
+fn long_katakana_match_is_kept_and_refused_word_stays_whole() {
+    let path = best_path_text_and_seq(
+        "2004年にはホッカイドウ競馬で認定厩舎制度を利用したコスモバルクが、中央3歳牡馬クラシック戦線へ有力馬の1頭として参戦し人気を集めた。",
+    );
+    assert!(has_run(&path, &[("ホッカイドウ", 1520810)]), "{path:?}");
+
+    // without the whole-word rule: ヤマ (1302680) + ト
+    let path = best_path_text_and_seq(
+        "5世紀前半のヤマト以外の地に目を転ずると、日向、筑紫、吉備、毛野、丹後などでも大きな前方後円墳がつくられた。",
+    );
+    assert!(path.contains(&("ヤマト".to_string(), None)), "{path:?}");
+}
+
+/// Pronouns, adverbs, い-adjectives, one-kana particles and words usually
+/// written in kana still match when spelled in katakana, as in ichiran.
+#[test]
+fn katakana_spelling_of_a_kana_word_still_matches() {
+    let path = best_path_text_and_seq("確かにキミはキレイだよ でもオレは王子様じゃない");
+    assert!(has_run(&path, &[("キミ", 1247250)]), "{path:?}");
+
+    let path = best_path_text_and_seq("その人たちははココに新しいペットをあげようとしました。");
+    assert!(has_run(&path, &[("ココ", 1288810)]), "{path:?}");
+
+    let path = best_path_text_and_seq("クシナ 全てをナルト アナタにたくして死んだの アナタをーーー");
+    assert_eq!(count_words(&path, "アナタ", 1223615), 2, "{path:?}");
+
+    let path = best_path_text_and_seq("スウィニー・トッドを 発表会でやってもイイ?");
+    assert!(has_run(&path, &[("イイ", 2820690)]), "{path:?}");
+
+    // katakana prose: ノ, ヲ, ニ are particles
+    let path = best_path_text_and_seq(
+        "旧著作権法は「数多ノ著作物ヲ適法ニ編輯シタル者ハ著作者ト看做シ其ノ編輯物全部ニ付テノミ著作権ヲ有ス但シ各部ノ著作権ハ其ノ著作者ニ属ス」と規定しており、非著作物を素材とする編集物が編集著作物となるか疑義があった。",
+    );
+    assert!(count_words(&path, "ノ", 1469800) >= 1, "{path:?}");
+    assert!(count_words(&path, "ヲ", 2029010) >= 1, "{path:?}");
+}
+
+/// Every entry offered for the word `text` on the best path.
+fn seqs_of_word(words: &[Value], text: &str) -> Vec<i64> {
+    let word = words
+        .iter()
+        .find(|word| word["text"] == text || word["alternative"][0]["text"] == text)
+        .unwrap_or_else(|| panic!("no word {text:?} in {words:?}"));
+    match word["alternative"].as_array() {
+        Some(alternatives) => alternatives
+            .iter()
+            .filter_map(|alternative| alternative["seq"].as_i64())
+            .collect(),
+        None => word["seq"].as_i64().into_iter().collect(),
+    }
+}
+
+/// する, って, ない, 言う and 君 are kept after unknown text.
+#[test]
+fn word_after_unknown_text_is_kept() {
+    // ichiran: メアリーって is one unknown word
+    let path = best_path_text_and_seq("トムとメアリーってまだ職場にいるの?");
+    assert!(has_run(&path, &[("って", 2086960)]), "{path:?}");
+
+    // トム and ススメ are unknown text here
+    let path = best_path_text_and_seq("僕もトムって名前だよ。");
+    assert!(has_run(&path, &[("って", 2086960)]), "{path:?}");
+
+    let path = best_path_text_and_seq("高年収を狙いたい人は是非登録をおススメします。");
+    assert!(path.iter().any(|(text, _seq)| text == "します"), "{path:?}");
+
+    // ichiran: 君 is きみ (1247250) only; くん is 1247260
+    let words = best_path_words("ケーシ君を路地に連れて行け！");
+    assert!(seqs_of_word(&words, "君").contains(&1247260), "{words:?}");
+}
+
+/// 君 at the very start of a chunk is still not the honorific.
+#[test]
+fn honorific_kun_does_not_start_a_chunk() {
+    let words = best_path_words("君が多くを 語る事は無いだろう... だが ジェフ君は 克服した... エリオットが─");
+    assert_eq!(seqs_of_word(&words, "君"), vec![1247250]);
 }

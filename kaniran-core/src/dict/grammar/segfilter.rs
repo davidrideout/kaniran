@@ -241,6 +241,38 @@ pub static AUX_VERBS: &[i32] = &[
     1342560, // 初める/そめる
 ];
 
+/// Not in ichiran. [`def_segfilter_must_follow_body`] for five rules of the
+/// shape "the right word must not follow X": する / して after だ, って after
+/// と, ない / ある after では, 言う / 思う after 何だと, and 君 after a
+/// particle. When unknown text lies between the two words, or before the
+/// right word at the start of the chunk, the right word is kept: unknown
+/// text is not X. Text that dictionary words can cover is not unknown; a
+/// path that merely skips those words keeps ichiran's behaviour. ichiran
+/// drops the right word after any gap, which leaves
+/// メアリーって as one unknown word, cuts 檢査する into unknown text, reads
+/// ない after unknown text as な + い, and takes くん away from ケーシ君.
+///
+/// The other rules of that shape keep ichiran's behaviour: their right
+/// words (ん, any word starting with く or え, いる, 来る) cut unknown text
+/// into pieces when they are let through (とっつぁん → つぁ + ん, 覺え →
+/// 覺 + え, 以來 → 以 + 來).
+fn kani_must_not_follow_body<FL, FR>(
+    seg_left: Option<&Arc<KaniLiteSegmentList>>,
+    seg_right: &Arc<KaniLiteSegmentList>,
+    filter_left: FL,
+    filter_right: FR,
+    allow_first: bool,
+) -> Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>>
+where
+    FL: Fn(&Arc<KaniLiteSegment>) -> bool,
+    FR: Fn(&Arc<KaniLiteSegment>) -> bool,
+{
+    if seg_right.kani_follows_unknown_text(seg_left.map_or(0, |left| left.end)) {
+        return None;
+    }
+    def_segfilter_must_follow_body(seg_left, seg_right, filter_left, filter_right, allow_first)
+}
+
 /// Port of `ichiran/dict:segfilter-aux-verb` (`dict-grammar.lisp:1077`).
 ///
 /// Keeps a left/right segment pair when the right segment is a
@@ -425,7 +457,7 @@ pub fn segfilter_janai(
     seg_right: &Arc<KaniLiteSegmentList>,
 ) -> Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>> {
     let inner = filter_is_compound_end(&[HA_SEQ]);
-    def_segfilter_must_follow_body(
+    kani_must_not_follow_body(
         seg_left,
         seg_right,
         |s| !inner(s),
@@ -472,7 +504,7 @@ pub fn segfilter_toomou(
     seg_right: &Arc<KaniLiteSegmentList>,
 ) -> Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>> {
     let inner = filter_in_seq_set(&[NANDATO_SEQ]);
-    def_segfilter_must_follow_body(
+    kani_must_not_follow_body(
         seg_left,
         seg_right,
         |s| !inner(s),
@@ -493,7 +525,7 @@ pub fn segfilter_totte(
     seg_right: &Arc<KaniLiteSegmentList>,
 ) -> Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>> {
     let inner = filter_in_seq_set(&[TO_SEQ]);
-    def_segfilter_must_follow_body(
+    kani_must_not_follow_body(
         seg_left,
         seg_right,
         |s| !inner(s),
@@ -519,7 +551,7 @@ pub fn segfilter_dashi(
     seg_left: Option<&Arc<KaniLiteSegmentList>>,
     seg_right: &Arc<KaniLiteSegmentList>,
 ) -> Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>> {
-    def_segfilter_must_follow_body(
+    kani_must_not_follow_body(
         seg_left,
         seg_right,
         filter_left,
@@ -677,7 +709,7 @@ pub fn segfilter_honorific(
     seg_right: &Arc<KaniLiteSegmentList>,
 ) -> Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>> {
     let inner = filter_in_seq_set(NOUN_PARTICLES);
-    def_segfilter_must_follow_body(
+    kani_must_not_follow_body(
         seg_left,
         seg_right,
         |s| !inner(s),

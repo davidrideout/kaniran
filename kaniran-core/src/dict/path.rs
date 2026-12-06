@@ -6,10 +6,14 @@ use crate::dict::counters::dispatchers::find_counter;
 use crate::dict::errata::{FORCE_KANJI_BREAK, NO_KANJI_BREAK};
 use crate::dict::grammar::penalty::get_synergies;
 use crate::dict::grammar::segfilter::{apply_segfilters, get_penalties};
+use crate::dict::kani_katakana_fallback::{
+    kani_katakana_fallback_allowed, kani_katakana_word_has_hiragana_entry,
+};
 use crate::dict::kani_seg_split_enum::KaniSegSplitEnum;
 use crate::dict::grammar::suffix::resolve::{find_word_suffix, get_suffix_map};
 use crate::dict::grammar::synergy::Synergy;
 use crate::dict::kani_lite_segment_list::KaniLiteSegmentList;
+use crate::dict::kani_word_cover::KaniWordCover;
 use crate::dict::kani_lite_top_array::{
     kani_lite_get_array, kani_lite_register_item, KaniLiteTopArray,
 };
@@ -162,7 +166,14 @@ pub fn find_word_full(
                 _ => None,
             })
             .collect();
-        find_word_as_hiragana(ctx, word, &exclude, None)?
+        // Not in ichiran: only some kinds of word come through this lookup.
+        let mut allowed = Vec::new();
+        for proxy in find_word_as_hiragana(ctx, word, &exclude, None)? {
+            if kani_katakana_fallback_allowed(ctx, word, proxy.source.seq())? {
+                allowed.push(proxy);
+            }
+        }
+        allowed
     } else {
         Vec::new()
     };
@@ -253,6 +264,30 @@ pub fn join_substring_words_star_(
             .collect(),
     );
 
+    // Not in ichiran: katakana words that stay whole as unknown text.
+    let mut kani_whole_katakana: Vec<(usize, usize)> = Vec::new();
+    for &(group_start, group_end) in &katakana_groups {
+        if sticky.contains(&group_start)
+            || sticky.contains(&group_end)
+            || group_end - group_start > MAX_WORD_LENGTH
+        {
+            continue;
+        }
+        let part: &str = &str[byte_offsets[group_start]..byte_offsets[group_end]];
+        // Most katakana words have no hiragana entry at all; only the
+        // others need the full lookup.
+        if !kani_katakana_word_has_hiragana_entry(ctx, part)? {
+            continue;
+        }
+        let ctx2 = ctx
+            .with_suffix_map_temp(Some(Arc::clone(&suffix_map)))
+            .with_suffix_next_end(Some(group_end as i32))
+            .with_substring_hash(Arc::clone(&substring_hash));
+        if find_word_full(&ctx2, part, true, None)?.is_empty() {
+            kani_whole_katakana.push((group_start, group_end));
+        }
+    }
+
     let mut kanji_break: Vec<usize> = Vec::new();
     let mut ends: Vec<usize> = Vec::new();
     let mut result: Vec<(usize, usize, Vec<Segment>)> = Vec::new();
@@ -276,6 +311,12 @@ pub fn join_substring_words_star_(
         for end in (start + 1)..=end_max {
             // unless (member end sticky)
             if sticky.contains(&end) {
+                continue;
+            }
+            // Not in ichiran: no word may cover only part of such a word.
+            if kani_whole_katakana.iter().any(|&(group_start, group_end)| {
+                start < group_end && end > group_start && !(start <= group_start && end >= group_end)
+            }) {
                 continue;
             }
             // (subseq str start end) — a borrowed slice, not an owned
@@ -606,9 +647,18 @@ pub fn find_best_path(
 
     // Build lite sidecars; the per-list top-arrays live in a parallel
     // Vec to keep mutation simple in the inner loop.
+    // Not in ichiran: lets the segfilters tell unknown text from skipped words.
+    let word_cover = Arc::new(KaniWordCover::new(
+        segment_lists.iter().map(|sl| (sl.start, sl.end)),
+        str_length,
+    ));
     let lite_lists: Vec<Arc<KaniLiteSegmentList>> = segment_lists
         .iter()
-        .map(|sl| Arc::new(KaniLiteSegmentList::from_segment_list(sl)))
+        .map(|sl| {
+            let mut lite_list = KaniLiteSegmentList::from_segment_list(sl);
+            lite_list.word_cover = Some(Arc::clone(&word_cover));
+            Arc::new(lite_list)
+        })
         .collect();
     let mut per_list_tops: Vec<KaniLiteTopArray> = (0..lite_lists.len())
         .map(|_| KaniLiteTopArray::new(limit))

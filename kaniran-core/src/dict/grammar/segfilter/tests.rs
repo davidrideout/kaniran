@@ -2545,8 +2545,9 @@ mod segfilter_janai {
 
     #[test]
     fn j_e_gap_r_janai_mixed() {
-        // Left not adjacent to right, right mixed: left unchanged, right
-        // reduced to the non-じゃない segment.
+        // Not in ichiran: unknown text lies between left and right, so the
+        // pair passes through unchanged. ichiran drops the matching right
+        // segment here.
         let l = lite_sl(
             0,
             1,
@@ -2573,8 +2574,7 @@ mod segfilter_janai {
         let result = super::resolved(segfilter_janai, Some(&l), &r);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].0.as_ref().unwrap().segments.len(), 1);
-        assert_eq!(result[0].1.segments.len(), 1);
-        assert_eq!(result[0].1.segments[0].seq_set, vec![999]);
+        assert_eq!(result[0].1.segments.len(), 2);
     }
 }
 
@@ -3139,8 +3139,9 @@ mod segfilter_dashi {
 
     #[test]
     fn da_h_l_da_r_mixed_gap() {
-        // Left だ not adjacent to right, right mixed: left unchanged, right
-        // reduced to the non-する segment.
+        // Not in ichiran: unknown text lies between left and right, so the
+        // pair passes through unchanged. ichiran drops the matching right
+        // segment here.
         let l = lite_sl(
             0,
             1,
@@ -3157,8 +3158,7 @@ mod segfilter_dashi {
         let result = super::resolved(segfilter_dashi, Some(&l), &r);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].0.as_ref().unwrap().segments.len(), 1);
-        assert_eq!(result[0].1.segments.len(), 1);
-        assert_eq!(result[0].1.segments[0].seq_set, vec![999]);
+        assert_eq!(result[0].1.segments.len(), 2);
     }
 
     #[test]
@@ -3789,8 +3789,9 @@ mod segfilter_honorific {
 
     #[test]
     fn h_h_gap_r_mixed() {
-        // Left not adjacent to right, right mixed: left unchanged, right
-        // reduced to the non-honorific segment.
+        // Not in ichiran: unknown text lies between left and right, so the
+        // pair passes through unchanged. ichiran drops the matching right
+        // segment here.
         let l = lite_sl(0, 1, vec![seg(0, 1, Some(info_with_seq_set(vec![999])))]);
         let r = lite_sl(
             2,
@@ -3803,13 +3804,14 @@ mod segfilter_honorific {
         let result = super::resolved(segfilter_honorific, Some(&l), &r);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].0.as_ref().unwrap().segments.len(), 1);
-        assert_eq!(result[0].1.segments.len(), 1);
+        assert_eq!(result[0].1.segments.len(), 2);
     }
 
     #[test]
     fn h_i_gap_r_all_honor_empty() {
-        // Left not adjacent to right, whole right is honorific: result is
-        // empty.
+        // Not in ichiran: unknown text lies between left and right, so the
+        // pair passes through unchanged. ichiran drops the matching right
+        // segment here.
         let l = lite_sl(0, 1, vec![seg(0, 1, Some(info_with_seq_set(vec![999])))]);
         let r = lite_sl(
             2,
@@ -3817,7 +3819,9 @@ mod segfilter_honorific {
             vec![seg(2, 3, Some(info_with_seq_set(vec![1247260])))],
         );
         let result = super::resolved(segfilter_honorific, Some(&l), &r);
-        assert!(result.is_empty());
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].0.as_ref().unwrap().segments.len(), 1);
+        assert_eq!(result[0].1.segments.len(), 1);
     }
 }
 
