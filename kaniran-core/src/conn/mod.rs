@@ -15,6 +15,7 @@ pub mod get_ichiran_connection_env;
 pub mod kani_backend;
 pub mod kani_context;
 pub mod kani_db_error;
+pub mod kani_match_ichiran_env;
 #[cfg(feature = "postgres")]
 pub mod kani_postgres_backend;
 #[cfg(feature = "rkyv")]

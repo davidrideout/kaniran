@@ -19,8 +19,13 @@ pub struct KaniLiteSegmentList {
     pub segments: Vec<Arc<KaniLiteSegment>>,
     pub top: Option<Arc<KaniLiteTopArray>>,
     /// Not in ichiran: what dictionary words cover in this list's chunk.
-    /// `None` outside the path search.
+    /// `None` outside the path search and under the `match_ichiran`
+    /// setting.
     pub word_cover: Option<Arc<KaniWordCover>>,
+    /// Not in ichiran: the context's `match_ichiran` setting, for the
+    /// segment filters and penalties, which see no context. `false`
+    /// outside the path search.
+    pub kani_match_ichiran: bool,
 }
 
 impl KaniLiteSegmentList {
@@ -41,6 +46,7 @@ impl KaniLiteSegmentList {
             segments,
             top: None,
             word_cover: None,
+            kani_match_ichiran: false,
         }
     }
 
@@ -89,5 +95,6 @@ pub fn make_kani_lite_segment_list_from(
         top: old.top.clone(),
         matches: old.matches,
         word_cover: old.word_cover.clone(),
+        kani_match_ichiran: old.kani_match_ichiran,
     }
 }

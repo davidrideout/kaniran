@@ -84,6 +84,7 @@ mod tests {
             segments: Vec::new(),
             top: None,
             word_cover: Some(Arc::clone(&cover)),
+            kani_match_ichiran: false,
         };
         let da = list_at(4, 5);
         assert!(da.kani_follows_unknown_text(2)); // トム between は and だ

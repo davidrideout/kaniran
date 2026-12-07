@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::Value;
 
+use crate::conn::get_ichiran_connection_env::get_ichiran_connection_env;
 use crate::conn::kani_backend::KaniBackend;
 use crate::conn::kani_context::KaniranContext;
 
@@ -24,11 +25,27 @@ pub(crate) const SYNTHETIC_SEQ_MIN: i32 = 10_000_000;
 
 /// The process-wide shared context, built on first use from `DATABASE_URL`
 /// / `kaniran.toml`. Concurrent first callers block on the single build,
-/// then all share the same `Arc`.
+/// then all share the same `Arc`. kaniran's own segmentation differences
+/// are on whatever `match_ichiran` says, so the tests see the same
+/// segmenter in every environment.
 pub(crate) fn shared_ctx() -> Arc<KaniranContext> {
     static CTX: OnceLock<Arc<KaniranContext>> = OnceLock::new();
     CTX.get_or_init(|| {
-        KaniranContext::from_env().expect("DATABASE_URL / kaniran.toml required")
+        let url = get_ichiran_connection_env()
+            .expect("read DATABASE_URL / kaniran.toml")
+            .expect("DATABASE_URL / kaniran.toml required");
+        KaniranContext::from_url_with_match_ichiran(&url, false).expect("build the context")
+    })
+    .clone()
+}
+
+/// [`shared_ctx`]'s dictionary under the `match_ichiran` setting: every
+/// deliberate segmentation difference from ichiran off. Built on first use,
+/// without loading the archive a second time.
+pub(crate) fn shared_match_ichiran_ctx() -> Arc<KaniranContext> {
+    static CTX: OnceLock<Arc<KaniranContext>> = OnceLock::new();
+    CTX.get_or_init(|| {
+        shared_ctx().rebuilt_with_match_ichiran(true).expect("build the match_ichiran context")
     })
     .clone()
 }

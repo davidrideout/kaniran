@@ -113,7 +113,7 @@ pub static SKIP_WORDS: &[i32] = &[
     2760890, // 三箱
     2831062, // てる
     2831063, // てく
-    // 2029030 ものの is skipped in ichiran; here it is in FINAL_PRT
+    2029030, // ものの
     2568020, // せる
     900000,  // たそう
     2827357, // まう
@@ -136,8 +136,14 @@ pub static FINAL_PRT: &[i32] = &[
     2201380, // わい
     2722170, // のう
     2751630, // かいな
-    2029030, // ものの "although"; not in ichiran, which skips it everywhere
-    2130440, // ものか "as if!"; not in ichiran, where it also matches inside a clause
+];
+
+/// Not in ichiran. Particles that count only at the end of a clause, like
+/// [`FINAL_PRT`], unless the `match_ichiran` setting is on; a seq listed
+/// here is then also not a [`SKIP_WORDS`] word.
+pub static KANI_FINAL_PRT: &[i32] = &[
+    2029030, // ものの "although"; ichiran skips it everywhere
+    2130440, // ものか "as if!"; ichiran also matches it inside a clause
 ];
 
 /// Not in ichiran. Spellings, as `(seq, text)`, that are never one word and

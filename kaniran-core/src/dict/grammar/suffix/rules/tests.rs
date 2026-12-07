@@ -3136,6 +3136,23 @@ mod suffix_ra {
         }
     }
 
+    /// REPL RA4 as ichiran has it: under the match_ichiran setting
+    /// `(suffix-ra "青空" "ら" kf-ra)` → 0, and so do the other noun roots
+    /// kaniran accepts.
+    #[test]
+    fn ra4_kanji_no_pn_no_fallback_seq_under_match_ichiran() {
+        let ctx = crate::test_support::shared_match_ichiran_ctx();
+        let kf = kf_ra();
+        for root in ["青空", "関係者", "学生", "メンバー"] {
+            let result = suffix_ra(&ctx, root, "ら", &kf).unwrap();
+            assert!(result.is_empty(), "{root}: {} compounds", result.len());
+        }
+        // ichiran's own pronoun compound is unchanged
+        let result = suffix_ra(&ctx, "我々", "ら", &kf).unwrap();
+        assert_eq!(result.len(), 1);
+        assert!(matches!(result[0].score_mod, ScoreMod::Single(1)));
+    }
+
     /// 何か is a noun, but a root ending in hiragana takes no ら: 何から is
     /// 何 + から.
     #[test]

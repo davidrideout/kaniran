@@ -6,3 +6,7 @@
 # URL at the .rkyv file you built (see README) with a `memory://` scheme.
 
 database_url = "memory:///path/to/jmdict.rkyv"
+
+# true: turn off kaniran's own segmentation fixes, so the output is ichiran's.
+# Also MATCH_ICHIRAN in the environment. Default false.
+# match_ichiran = false

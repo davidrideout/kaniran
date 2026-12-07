@@ -168,10 +168,13 @@ pub fn find_word_full(
                 _ => None,
             })
             .collect();
-        // Not in ichiran: only some kinds of word come through this lookup.
+        // Not in ichiran: only some kinds of word come through this lookup;
+        // all of them under the match_ichiran setting.
         let mut allowed = Vec::new();
         for proxy in find_word_as_hiragana(ctx, word, &exclude, None)? {
-            if kani_katakana_fallback_allowed(ctx, word, proxy.source.seq())? {
+            if ctx.kani_match_ichiran
+                || kani_katakana_fallback_allowed(ctx, word, proxy.source.seq())?
+            {
                 allowed.push(proxy);
             }
         }
@@ -266,9 +269,12 @@ pub fn join_substring_words_star_(
             .collect(),
     );
 
-    // Not in ichiran: katakana words that stay whole as unknown text.
+    // Not in ichiran: katakana words that stay whole as unknown text; none
+    // under the match_ichiran setting.
     let mut kani_whole_katakana: Vec<(usize, usize)> = Vec::new();
-    for &(group_start, group_end) in &katakana_groups {
+    let kani_katakana_groups: &[(usize, usize)] =
+        if ctx.kani_match_ichiran { &[] } else { &katakana_groups };
+    for &(group_start, group_end) in kani_katakana_groups {
         if sticky.contains(&group_start)
             || sticky.contains(&group_end)
             || group_end - group_start > MAX_WORD_LENGTH
@@ -462,10 +468,13 @@ pub fn join_substring_words(
             });
         }
     }
-    // Not in ichiran: a katakana run that is itself a word is not cut up.
-    kani_keep_katakana_words_whole(str, &mut sls);
-    // Not in ichiran: a katakana run with an unread piece is one unknown word.
-    kani_keep_unknown_katakana_runs_whole(str, &mut sls);
+    // Not in ichiran, and off under the match_ichiran setting: a katakana
+    // run that is itself a word is not cut up, and a katakana run with an
+    // unread piece is one unknown word.
+    if !ctx.kani_match_ichiran {
+        kani_keep_katakana_words_whole(str, &mut sls);
+        kani_keep_unknown_katakana_runs_whole(str, &mut sls);
+    }
     Ok(sls)
 }
 
@@ -653,16 +662,21 @@ pub fn find_best_path(
 
     // Build lite sidecars; the per-list top-arrays live in a parallel
     // Vec to keep mutation simple in the inner loop.
-    // Not in ichiran: lets the segfilters tell unknown text from skipped words.
-    let word_cover = Arc::new(KaniWordCover::new(
-        segment_lists.iter().map(|sl| (sl.start, sl.end)),
-        str_length,
-    ));
+    // Not in ichiran: lets the segfilters tell unknown text from skipped
+    // words, and carries the match_ichiran setting to the segfilters and
+    // penalties.
+    let word_cover = (!ctx.kani_match_ichiran).then(|| {
+        Arc::new(KaniWordCover::new(
+            segment_lists.iter().map(|sl| (sl.start, sl.end)),
+            str_length,
+        ))
+    });
     let lite_lists: Vec<Arc<KaniLiteSegmentList>> = segment_lists
         .iter()
         .map(|sl| {
             let mut lite_list = KaniLiteSegmentList::from_segment_list(sl);
-            lite_list.word_cover = Some(Arc::clone(&word_cover));
+            lite_list.word_cover = word_cover.clone();
+            lite_list.kani_match_ichiran = ctx.kani_match_ichiran;
             Arc::new(lite_list)
         })
         .collect();

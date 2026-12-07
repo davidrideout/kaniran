@@ -58,8 +58,15 @@ pub static KANI_IGNORED_CONJ_LINKS: &[(i32, i32)] = &[
     (2029090, 2820690), // よ (particle) as the adjective stem of いい
 ];
 
-fn kani_drop_ignored_conj_links(mut conjs: Vec<Conjugation>) -> Vec<Conjugation> {
-    conjs.retain(|conj| !KANI_IGNORED_CONJ_LINKS.contains(&(conj.seq, conj.seq_from)));
+/// Drops the [`KANI_IGNORED_CONJ_LINKS`] rows; keeps every row under the
+/// `match_ichiran` setting.
+fn kani_drop_ignored_conj_links(
+    ctx: &KaniranContext,
+    mut conjs: Vec<Conjugation>,
+) -> Vec<Conjugation> {
+    if !ctx.kani_match_ichiran {
+        conjs.retain(|conj| !KANI_IGNORED_CONJ_LINKS.contains(&(conj.seq, conj.seq_from)));
+    }
     conjs
 }
 
@@ -104,7 +111,7 @@ pub fn get_conj_data(
         FromOrConjIds::Root => unreachable!("filtered out at the top of the function"),
     };
     // not in ichiran
-    let conjs = kani_drop_ignored_conj_links(conjs);
+    let conjs = kani_drop_ignored_conj_links(ctx, conjs);
 
     let mut out: Vec<ConjData> = Vec::new();
     for conj in conjs {
@@ -155,13 +162,13 @@ pub fn select_conjs(
         Some(WordConjugations::Ids(ids)) => ctx
             .store
             .conjs_by_seq_and_ids(seq, ids)
-            .map(kani_drop_ignored_conj_links),
+            .map(|conjs| kani_drop_ignored_conj_links(ctx, conjs)),
         // (or (select-dao … (:is-null 'via)) (select-dao … seq))
         None => {
             let with_null_via: Vec<Conjugation> =
-                kani_drop_ignored_conj_links(ctx.store.conjs_by_seq_via_null(seq)?);
+                kani_drop_ignored_conj_links(ctx, ctx.store.conjs_by_seq_via_null(seq)?);
             if with_null_via.is_empty() {
-                ctx.store.conjs_by_seq(seq).map(kani_drop_ignored_conj_links)
+                ctx.store.conjs_by_seq(seq).map(|conjs| kani_drop_ignored_conj_links(ctx, conjs))
             } else {
                 Ok(with_null_via)
             }

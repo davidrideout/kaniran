@@ -137,6 +137,45 @@ mod find_word_full {
         assert_eq!(r.len(), 2);
     }
 
+    /// Under the match_ichiran setting ハイ returns its own kana row plus
+    /// ichiran's proxy rows, one per はい entry. The proxy count drifts by
+    /// one between backends (the archive has an extra はい entry), so the
+    /// total and proxy count carry that tolerance.
+    #[test]
+    fn t8_as_hiragana_with_proxy_fallback_under_match_ichiran() {
+        let ctx = crate::test_support::shared_match_ichiran_ctx();
+        let r = find_word_full(&ctx, "ハイ", true, None).unwrap();
+        let kana_count = r
+            .iter()
+            .filter(|w| matches!(w, KaniWordDispatchEnum::Kana(_)))
+            .count();
+        let proxy_count = r
+            .iter()
+            .filter(|w| matches!(w, KaniWordDispatchEnum::Proxy(_)))
+            .count();
+        assert_eq!(kana_count, 1);
+        crate::test_support::assert_approx_equal(proxy_count as i32, 13, 1);
+        crate::test_support::assert_approx_equal(r.len() as i32, 14, 1);
+    }
+
+    /// トム reaches the verb 富む (1496740) through the hiragana lookup only
+    /// under the match_ichiran setting.
+    #[test]
+    fn katakana_verb_through_hiragana_only_under_match_ichiran() {
+        let proxy_seqs = |ctx: &KaniranContext| -> Vec<i32> {
+            find_word_full(ctx, "トム", true, None)
+                .unwrap()
+                .iter()
+                .filter_map(|w| match w {
+                    KaniWordDispatchEnum::Proxy(proxy) => Some(proxy.source.seq()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(proxy_seqs(&ctx()).is_empty());
+        assert!(proxy_seqs(&crate::test_support::shared_match_ichiran_ctx()).contains(&1496740));
+    }
+
     /// With auto counter detection, 三本 returns the kanji word plus two
     /// counter rows.
     #[test]
@@ -370,6 +409,39 @@ mod join_substring_words {
                 (sl.start, sl.end, sl.matches, scores)
             })
             .collect()
+    }
+
+    /// The (start, end) of every segment list of `text` under `ctx`.
+    fn spans(ctx: &KaniranContext, text: &str) -> Vec<(usize, usize)> {
+        join_substring_words(ctx, text).unwrap().iter().map(|sl| (sl.start, sl.end)).collect()
+    }
+
+    /// The three katakana rules, each in a sentence of the 2026-12-05
+    /// review: with kaniran's differences on, no word covers only part of
+    /// ミショーン (unknown piece), of マイクロソフト (a word itself) or of トム
+    /// (refused verb); under the match_ichiran setting the pieces are there,
+    /// as in ichiran.
+    #[test]
+    fn katakana_rules_only_with_the_differences_on() {
+        let ichiran = crate::test_support::shared_match_ichiran_ctx();
+        // (text, the run, a piece of it ichiran offers)
+        let cases = [
+            ("ミショーンの案さ", (0, 5), (1, 4)),           // ショー
+            ("それに続くマイクロソフトは", (5, 12), (5, 9)), // マイクロ
+            ("トムが言いたかったのはそれだよ", (0, 2), (0, 2)), // トム as 富む
+        ];
+        for (text, (run_start, run_end), piece) in cases {
+            let ours = spans(&ctx(), text);
+            assert!(
+                !ours.iter().any(|&(start, end)| start < run_end
+                    && end > run_start
+                    && !(start <= run_start && end >= run_end)),
+                "{text}: {ours:?}"
+            );
+            assert!(spans(&ichiran, text).contains(&piece), "{text}");
+        }
+        // the refused verb is not offered for the whole run either
+        assert!(!spans(&ctx(), "トムが言いたかったのはそれだよ").contains(&(0, 2)));
     }
 
     /// 日本語 yields 5 segment-lists; kanji-break `(2 1)` drives the

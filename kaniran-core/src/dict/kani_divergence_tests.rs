@@ -2,6 +2,7 @@
 //! sentence comes from the 2026-12-05 segmenter review; the comment on a
 //! case shows what ichiran produces for it.
 
+use crate::conn::kani_context::KaniranContext;
 use crate::core::kani_romanize_method::KaniRomanizeMethod;
 use crate::core::romanize::{romanize_star_, RomanizeStarSegment};
 use crate::dict::word_info_str::word_info_gloss_json;
@@ -10,8 +11,12 @@ use serde_json::{json, Value};
 /// The v1 word objects of the top-scoring path for `sentence`, at beam
 /// limit 5, punctuation dropped.
 pub(super) fn best_path_words(sentence: &str) -> Vec<Value> {
-    let ctx = crate::test_support::shared_ctx();
-    let segments = romanize_star_(&ctx, sentence, KaniRomanizeMethod::Kana, Some(5), |_, _| ())
+    best_path_words_with(&crate::test_support::shared_ctx(), sentence)
+}
+
+/// [`best_path_words`] with the context given.
+pub(super) fn best_path_words_with(ctx: &KaniranContext, sentence: &str) -> Vec<Value> {
+    let segments = romanize_star_(ctx, sentence, KaniRomanizeMethod::Kana, Some(5), |_, _| ())
         .expect("romanize_star_");
     let mut words = Vec::new();
     for segment in segments {
@@ -22,7 +27,7 @@ pub(super) fn best_path_words(sentence: &str) -> Vec<Value> {
             continue;
         };
         for (_romanized, word_info, _prop) in best_path {
-            words.push(word_info_gloss_json(&ctx, &word_info, false).expect("word_info_gloss_json"));
+            words.push(word_info_gloss_json(ctx, &word_info, false).expect("word_info_gloss_json"));
         }
     }
     words
@@ -50,6 +55,27 @@ fn particles_na_and_yo_carry_no_conjugation() {
     let yo = word_with_text(&words, "よ");
     assert_eq!(yo["seq"], json!(2029090));
     assert_eq!(yo["conj"], json!([]));
+}
+
+/// Under the match_ichiran setting な and よ carry ichiran's conjugation,
+/// as in its stored output for these sentences (03-042, 03-043).
+#[test]
+fn particles_na_and_yo_carry_ichiran_s_conjugation_under_match_ichiran() {
+    let ctx = crate::test_support::shared_match_ichiran_ctx();
+    for (sentence, text, seq, base, pos) in [
+        ("われはあなたが無知な者とならないよう戒める。", "な", 2029110, "ない", "adj-i"),
+        ("別のパソコンを買おうなんて、論外よ。", "よ", 2029090, "いい", "adj-ix"),
+    ] {
+        let words = best_path_words_with(&ctx, sentence);
+        let word = word_with_text(&words, text);
+        assert_eq!(word["seq"], json!(seq), "{text}");
+        assert_eq!(word["conj"][0]["reading"], json!(base), "{text}");
+        assert_eq!(
+            word["conj"][0]["prop"],
+            json!([{"pos": pos, "type": "Adjective Stem"}]),
+            "{text}"
+        );
+    }
 }
 
 /// The text and seq of each word in the top path; a tied word gives its first reading.

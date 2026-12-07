@@ -16,6 +16,11 @@
 //!                             sentence that differs from ichiran. Rows that
 //!                             are new or whose output changed get the bug
 //!                             id; unchanged rows keep theirs.
+//!
+//! Under the `match_ichiran` setting (`MATCH_ICHIRAN=true` or
+//! `kaniran.toml`) kaniran's own differences are off: the ledger is not
+//! read, every sentence must equal ichiran's stored output as stored, and
+//! `--write-ledger` is refused.
 
 #[path = "../common/mod.rs"]
 mod common;
@@ -26,6 +31,7 @@ mod common;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use kaniran_core::conn::kani_context::KaniranContext;
+use kaniran_core::conn::kani_match_ichiran_env::get_kani_match_ichiran_env;
 use kaniran_core::core::methods::hepburn_traditional;
 use kaniran_core::core::methods::RomanizationMethod;
 use kaniran_core::core::kani_romanize_method::KaniRomanizeMethod;
@@ -183,6 +189,16 @@ fn is_dropped_conj(rule: &DroppedConj, conj: &Value) -> bool {
         && conj.get("via").is_none()
 }
 
+/// ichiran's stored output as the run compares it: without the
+/// [`DROPPED_CONJS`] elements, or as stored under the `match_ichiran`
+/// setting, where kaniran reports them too.
+fn expected_for_run(mut expected: Value, match_ichiran: bool) -> Value {
+    if !match_ichiran {
+        drop_ignored_conjs(&mut expected);
+    }
+    expected
+}
+
 /// Remove every [`DROPPED_CONJS`] element from ichiran's output.
 fn drop_ignored_conjs(expected: &mut Value) {
     match expected {
@@ -222,6 +238,7 @@ struct LedgerRow {
 ///
 /// - `rows`: by hash64 of the sentence
 /// - `write_bug`: `--write-ledger` bug id; `None` when checking
+/// - `match_ichiran`: the `match_ichiran` setting of this run
 /// - `differing`: (sentence hash, output hash) of every sentence that
 ///   differs from ichiran in this run; filled when writing
 /// - `met`: ledger sentences found in this run's corpus; filled when checking
@@ -229,6 +246,7 @@ struct Gate {
     path: PathBuf,
     rows: HashMap<u64, LedgerRow>,
     write_bug: Option<String>,
+    match_ichiran: bool,
     differing: Mutex<Vec<(u64, u64)>>,
     met: Mutex<HashSet<u64>>,
 }
@@ -285,6 +303,25 @@ fn parse_ledger(content: &str) -> Result<HashMap<u64, LedgerRow>, String> {
         );
     }
     Ok(rows)
+}
+
+/// The ledger rows this run checks against. Under the `match_ichiran`
+/// setting none: the file is not read (`read` is not called), and writing
+/// a ledger is an error, because the ledger lists kaniran's differences
+/// from ichiran and the setting turns them off.
+fn ledger_rows_for_run(
+    match_ichiran: bool,
+    write_bug: Option<&str>,
+    read: impl FnOnce() -> HashMap<u64, LedgerRow>,
+) -> Result<HashMap<u64, LedgerRow>, String> {
+    match (match_ichiran, write_bug) {
+        (true, Some(bug)) => Err(format!(
+            "--write-ledger {bug} under match_ichiran: the ledger lists kaniran's own \
+             differences, which this setting turns off"
+        )),
+        (true, None) => Ok(HashMap::new()),
+        (false, _) => Ok(read()),
+    }
 }
 
 fn read_ledger(path: &PathBuf) -> HashMap<u64, LedgerRow> {
@@ -424,16 +461,20 @@ fn audit_one(ctx: &KaniranContext, row: &CapturedRow) -> Result<(), String> {
     let expected_str = single_result(&row.result)?
         .as_str()
         .ok_or("result not a string")?;
-    let mut expected: Value =
+    let expected: Value =
         serde_json::from_str(expected_str).map_err(|e| format!("expected JSON parse failed: {e}"))?;
-    drop_ignored_conjs(&mut expected);
+    let gate = gate();
+    assert_eq!(
+        ctx.kani_match_ichiran, gate.match_ichiran,
+        "the context and the gate read different match_ichiran settings"
+    );
+    let expected = expected_for_run(expected, gate.match_ichiran);
 
     let actual = full_json(ctx, text).map_err(|e| e.to_string())?;
 
     let actual = normalize(&actual);
     let expected = normalize(&expected);
     let differs = actual != expected;
-    let gate = gate();
     let sentence = hash64(text);
     if gate.write_bug.is_some() {
         if differs {
@@ -481,17 +522,24 @@ fn main() {
         common::run_async_streaming_unverified(EXPECTED_FQN, audit_one_fast);
     }
     let path = ledger_path();
-    let rows = read_ledger(&path);
+    let match_ichiran = get_kani_match_ichiran_env().expect("match_ichiran setting");
     let write_bug = arg_value("--write-ledger");
+    let rows = ledger_rows_for_run(match_ichiran, write_bug.as_deref(), || read_ledger(&path))
+        .unwrap_or_else(|err| panic!("{err}"));
+    if match_ichiran {
+        eprintln!("match_ichiran: ledger not used; every sentence must match ichiran as stored");
+    }
     let gate = GATE.get_or_init(|| Gate {
         path,
         rows,
         write_bug,
+        match_ichiran,
         differing: Mutex::new(Vec::new()),
         met: Mutex::new(HashSet::new()),
     });
     common::run_async_streaming_then(EXPECTED_FQN, audit_one, || match &gate.write_bug {
         Some(bug) => write_ledger(gate, bug),
+        None if gate.match_ichiran => {}
         None => summarise_ledger(gate),
     });
 }
@@ -769,6 +817,39 @@ mod tests {
         let before = na.clone();
         drop_ignored_conjs(&mut na);
         assert_eq!(na, before);
+    }
+
+    #[test]
+    fn expected_output_keeps_the_dropped_conj_under_match_ichiran() {
+        let sentence = json!([[[[["na", na_word(), []]], 6]]]);
+        let kept = expected_for_run(sentence.clone(), true);
+        assert_eq!(kept, sentence);
+        let dropped = expected_for_run(sentence, false);
+        assert_eq!(dropped[0][0][0][0][1]["conj"], json!([]));
+    }
+
+    #[test]
+    fn ledger_is_read_when_match_ichiran_is_off() {
+        let rows = ledger_rows_for_run(false, None, || HashMap::from([(1, row("B01", 0x11))]))
+            .expect("checking run");
+        assert_eq!(rows[&1].bugs, "B01");
+        let rows = ledger_rows_for_run(false, Some("B22"), || HashMap::from([(1, row("B01", 0x11))]))
+            .expect("writing run");
+        assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn ledger_is_not_read_under_match_ichiran() {
+        let rows = ledger_rows_for_run(true, None, || panic!("the ledger file must not be read"))
+            .expect("checking run");
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn writing_a_ledger_is_refused_under_match_ichiran() {
+        let err = ledger_rows_for_run(true, Some("B22"), || panic!("the ledger file must not be read"))
+            .unwrap_err();
+        assert!(err.contains("--write-ledger B22 under match_ichiran"), "{err}");
     }
 
     #[test]

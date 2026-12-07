@@ -705,7 +705,8 @@ mod kani_ignored_conj_links {
     /// Only the two listed (entry, base entry) pairs are dropped.
     #[test]
     fn other_links_are_kept() {
-        let kept = kani_drop_ignored_conj_links(vec![
+        let ctx = crate::test_support::shared_ctx();
+        let kept = kani_drop_ignored_conj_links(&ctx, vec![
             link(2029110, 2861097), // な from ない: dropped
             link(2029090, 2820690), // よ from いい: dropped
             link(2029110, 2820690), // な from いい
@@ -718,6 +719,44 @@ mod kani_ignored_conj_links {
             pairs,
             vec![(2029110, 2820690), (2029090, 2861097), (1542070, 1542160), (2861097, 2029110)]
         );
+    }
+
+    /// Under the match_ichiran setting nothing is dropped.
+    #[test]
+    fn every_link_is_kept_under_match_ichiran() {
+        let ctx = crate::test_support::shared_match_ichiran_ctx();
+        let kept = kani_drop_ignored_conj_links(&ctx, vec![link(2029110, 2861097), link(2029090, 2820690)]);
+        let pairs: Vec<(i32, i32)> = kept.iter().map(|conj| (conj.seq, conj.seq_from)).collect();
+        assert_eq!(pairs, vec![(2029110, 2861097), (2029090, 2820690)]);
+    }
+
+    /// Under the match_ichiran setting な and よ report the two links, for
+    /// scoring and for display, as in ichiran, whichever way the rows are
+    /// asked for.
+    #[test]
+    fn particles_na_and_yo_keep_their_links_under_match_ichiran() {
+        let ctx = crate::test_support::shared_match_ichiran_ctx();
+        for (seq, from, text) in [(2029110, 2861097, "な"), (2029090, 2820690, "よ")] {
+            let scoring_rows = get_conj_data(&ctx, seq, FromOrConjIds::All, &[text]).unwrap();
+            assert!(scoring_rows.iter().any(|row| row.from == Some(from)), "{text}: {scoring_rows:?}");
+            let display_rows = select_conjs(&ctx, seq, None).unwrap();
+            assert!(display_rows.iter().any(|conj| conj.seq_from == from), "{text}: {display_rows:?}");
+
+            let stored: Vec<i32> = ctx
+                .store
+                .conjs_by_seq_and_from(seq, from)
+                .unwrap()
+                .iter()
+                .map(|conj| conj.id)
+                .collect();
+            let by_base = get_conj_data(&ctx, seq, FromOrConjIds::From(from), &[text]).unwrap();
+            assert!(!by_base.is_empty(), "{text}");
+            let by_id = get_conj_data(&ctx, seq, FromOrConjIds::ConjIds(stored.clone()), &[text]).unwrap();
+            assert!(!by_id.is_empty(), "{text}");
+            let display_rows =
+                select_conjs(&ctx, seq, Some(&WordConjugations::Ids(stored))).unwrap();
+            assert!(!display_rows.is_empty(), "{text}");
+        }
     }
 
     /// A link of the same kind on another entry stays: the noun 遊び

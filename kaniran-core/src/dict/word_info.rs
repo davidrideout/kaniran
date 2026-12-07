@@ -573,8 +573,13 @@ pub fn fill_segment_path(
         }
         // dict.lisp:1402 (push (word-info-from-segment-list segment-list) result)
         let wi = word_info_from_segment_list(ctx, sl)?;
-        // Not in ichiran: ん after a predicate is shown as the particle の.
-        let wi = kani_explanatory_n(ctx, str, &segment_lists, position, wi)?;
+        // Not in ichiran: ん after a predicate is shown as the particle の;
+        // off under the match_ichiran setting.
+        let wi = if ctx.kani_match_ichiran {
+            wi
+        } else {
+            kani_explanatory_n(ctx, str, &segment_lists, position, wi)?
+        };
         // dict.lisp:1403 (setf idx (segment-list-end segment-list))
         idx = sl.end;
         result.push(wi);

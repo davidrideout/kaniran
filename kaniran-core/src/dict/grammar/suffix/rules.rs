@@ -1026,8 +1026,9 @@ pub fn suffix_ra(
                 }
             },
         };
-        // not in ichiran, which stops at pronouns and 人: 関係者ら, 学生ら
-        if words.is_empty() && kani_takes_plural_ra(root) {
+        // not in ichiran, which stops at pronouns and 人: 関係者ら, 学生ら;
+        // off under the match_ichiran setting
+        if words.is_empty() && !ctx.kani_match_ichiran && kani_takes_plural_ra(root) {
             words = match find_word_with_pos(ctx, root, &["n"])? {
                 WordWithPosRows::Kana(rows) => {
                     rows.into_iter().map(KaniWordDispatchEnum::Kana).collect()

@@ -376,8 +376,11 @@ fn include_furigana_false_drops_ruby_everywhere_else_stays() {
 // conjugation rows behind v1's conjugation.
 
 fn render_limit_5(input: &str) -> Value {
-    let ctx = crate::test_support::shared_ctx();
-    let document = render(&ctx, input, method(), 5, V2Options::default()).unwrap();
+    render_limit_5_with(&crate::test_support::shared_ctx(), input)
+}
+
+fn render_limit_5_with(ctx: &crate::conn::kani_context::KaniranContext, input: &str) -> Value {
+    let document = render(ctx, input, method(), 5, V2Options::default()).unwrap();
     serde_json::from_str(&document).unwrap()
 }
 
@@ -388,6 +391,18 @@ fn word_token<'a>(value: &'a Value, text: &str) -> &'a Value {
         .iter()
         .find(|token| token["text"] == text)
         .unwrap_or_else(|| panic!("no token {text}"))
+}
+
+/// Under the match_ichiran setting よ is also a form of いい (2820690), as
+/// in ichiran's v1 output; the token keeps the particle's own id.
+#[test]
+fn particle_yo_reports_the_conjugation_of_ii_under_match_ichiran() {
+    let value = render_limit_5_with(&crate::test_support::shared_match_ichiran_ctx(), "まあ 待ってよ");
+    let yo = word_token(&value, "よ");
+    assert_eq!(yo["entry"], 2029090);
+    assert_eq!(yo["conjugation"][0]["entry"], 2820690);
+    assert_eq!(yo["conjugation"][0]["base_form"], "いい");
+    assert_entry_integrity(&value);
 }
 
 #[test]

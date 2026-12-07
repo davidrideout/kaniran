@@ -489,6 +489,81 @@ mod kani_scores {
         scores[0]
     }
 
+    /// (entry, score outside clause-final position, score at the end of a
+    /// clause) of every dictionary word spelled `text`, sorted by entry,
+    /// under `ctx`. A word that is skipped scores 0.
+    fn entry_scores(
+        ctx: &crate::conn::kani_context::KaniranContext,
+        text: &str,
+    ) -> Vec<(i32, i32, i32)> {
+        let words: Vec<(i32, KaniWordDispatchEnum)> = match find_word(ctx, text, false).unwrap().into_owned() {
+            FindWordRows::Kana(rows) => {
+                rows.into_iter().map(|row| (row.seq, KaniWordDispatchEnum::Kana(row))).collect()
+            }
+            FindWordRows::Kanji(rows) => {
+                rows.into_iter().map(|row| (row.seq, KaniWordDispatchEnum::Kanji(row))).collect()
+            }
+        };
+        let mut scores: Vec<(i32, i32, i32)> = words
+            .iter()
+            .map(|(seq, word)| {
+                (
+                    *seq,
+                    calc_score(ctx, word, false, None, None, &[]).unwrap().0,
+                    calc_score(ctx, word, true, None, None, &[]).unwrap().0,
+                )
+            })
+            .collect();
+        scores.sort_unstable();
+        scores
+    }
+
+    /// Under the match_ichiran setting the words the scoring differences
+    /// touch score as in ichiran. Values from ichiran-cli-latest on .80,
+    /// 2026-12-06: `(calc-score word)` and `(calc-score word :final t)` for
+    /// every `(find-word text)`.
+    #[test]
+    fn scores_are_ichiran_s_under_match_ichiran() {
+        let ctx = crate::test_support::shared_match_ichiran_ctx();
+        let cases: &[(&str, &[(i32, i32, i32)])] = &[
+            ("それは", &[(2134680, 144, 144)]),
+            ("彼の", &[(1000420, 40, 40), (2845746, 40, 40)]),
+            ("うーん", &[(2002400, 4, 4)]),
+            ("えーと", &[(1001150, 4, 4)]),
+            ("おーい", &[(2853873, 4, 4)]),
+            ("ものの", &[(2029030, 0, 0), (2272520, 9, 9)]),
+            ("ものか", &[(2130440, 54, 99), (2840398, 9, 9)]),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(entry_scores(&ctx, text), *expected, "{text}");
+        }
+    }
+
+    /// With kaniran's differences on, the same words: それは is skipped,
+    /// 彼の has no kanji minimum, the ー spellings are words, and ものの /
+    /// ものか count only at the end of a clause.
+    #[test]
+    fn scores_with_the_differences_on() {
+        let ctx = crate::test_support::shared_ctx();
+        let cases: &[(&str, &[(i32, i32, i32)])] = &[
+            ("それは", &[(2134680, 0, 0)]),
+            ("彼の", &[(1000420, 8, 8), (2845746, 8, 8)]),
+            ("うーん", &[(2002400, 54, 54)]),
+            ("えーと", &[(1001150, 54, 54)]),
+            ("おーい", &[(2853873, 36, 36)]),
+            ("ものか", &[(2130440, 0, 99), (2840398, 9, 9)]),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(entry_scores(&ctx, text), *expected, "{text}");
+        }
+        // ものの "although" scores at the end of a clause only
+        let mono_no = entry_scores(&ctx, "ものの");
+        assert_eq!(mono_no[0].0, 2029030);
+        assert_eq!(mono_no[0].1, 0);
+        assert!(mono_no[0].2 > 0, "{mono_no:?}");
+        assert_eq!(mono_no[1], (2272520, 9, 9));
+    }
+
     /// The score, outside clause-final position, of every dictionary word
     /// spelled `text`. A word that is skipped scores 0.
     fn all_scores_of(text: &str) -> Vec<i32> {
@@ -537,14 +612,27 @@ mod kani_scores {
 
     #[test]
     fn mora_length_counts_the_mark_after_hiragana_and_not_after_katakana() {
+        let ctx = crate::test_support::shared_ctx();
         // ichiran: 2, 2, 1
-        assert_eq!(kani_mora_length("うーん"), 3);
-        assert_eq!(kani_mora_length("えーと"), 3);
-        assert_eq!(kani_mora_length("あー"), 2);
-        assert_eq!(kani_mora_length("うーん"), kani_mora_length("ううん"));
+        assert_eq!(kani_mora_length(&ctx, "うーん"), 3);
+        assert_eq!(kani_mora_length(&ctx, "えーと"), 3);
+        assert_eq!(kani_mora_length(&ctx, "あー"), 2);
+        assert_eq!(kani_mora_length(&ctx, "うーん"), kani_mora_length(&ctx, "ううん"));
         // unchanged
         for text in ["コーヒー", "コンピューター", "ううん", "ねこ", "きょう"] {
-            assert_eq!(kani_mora_length(text), mora_length(text), "{text}");
+            assert_eq!(kani_mora_length(&ctx, text), mora_length(text), "{text}");
+        }
+    }
+
+    /// Under the match_ichiran setting ー is never counted, as in ichiran.
+    #[test]
+    fn mora_length_is_ichiran_s_under_match_ichiran() {
+        let ctx = crate::test_support::shared_match_ichiran_ctx();
+        assert_eq!(kani_mora_length(&ctx, "うーん"), 2);
+        assert_eq!(kani_mora_length(&ctx, "えーと"), 2);
+        assert_eq!(kani_mora_length(&ctx, "あー"), 1);
+        for text in ["うーん", "コーヒー", "ううん", "ねこ"] {
+            assert_eq!(kani_mora_length(&ctx, text), mora_length(text), "{text}");
         }
     }
 

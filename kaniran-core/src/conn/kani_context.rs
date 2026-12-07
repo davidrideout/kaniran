@@ -10,6 +10,7 @@
 
 use crate::conn::_star_connection_env_var_star_::DATABASE_URL;
 use crate::conn::get_ichiran_connection_env::get_ichiran_connection_env;
+use crate::conn::kani_match_ichiran_env::get_kani_match_ichiran_env;
 use crate::conn::kani_backend::KaniStore;
 use crate::dict::counters::dispatchers::{build_counter_cache, CounterCache};
 use crate::dict::scoring::score::build_is_arch;
@@ -69,6 +70,10 @@ pub struct KaniranShared {
     /// Upstream `*reading-cache*` (`kanji.lisp:199`). See
     /// [`crate::kanji::_star_reading_cache_star_`].
     pub reading_cache: Arc<ReadingCache>,
+    /// Not in ichiran: the `match_ichiran` setting
+    /// ([`crate::conn::kani_match_ichiran_env`]). `true` turns off every
+    /// deliberate segmentation difference from ichiran.
+    pub kani_match_ichiran: bool,
 }
 
 #[derive(Clone)]
@@ -201,13 +206,41 @@ impl KaniranContext {
 impl KaniranContext {
     /// Load the rkyv snapshot named by `url` and run every cache
     /// populator before returning. Only `memory://<path>` URLs are
-    /// supported (feature `rkyv` required).
+    /// supported (feature `rkyv` required). The `match_ichiran` setting
+    /// is read from `kaniran.toml` / the environment.
     pub fn from_url(url: &str) -> Result<Arc<Self>, Error> {
+        Self::from_url_with_match_ichiran(url, get_kani_match_ichiran_env()?)
+    }
+
+    /// [`from_url`](Self::from_url) with the `match_ichiran` setting given.
+    pub fn from_url_with_match_ichiran(
+        url: &str,
+        match_ichiran: bool,
+    ) -> Result<Arc<Self>, Error> {
+        Self::from_backend(build_backend(url)?, match_ichiran)
+    }
+
+    /// A second context on this context's loaded dictionary, every cache
+    /// rebuilt, with the `match_ichiran` setting given.
+    #[cfg(test)]
+    pub(crate) fn rebuilt_with_match_ichiran(
+        &self,
+        match_ichiran: bool,
+    ) -> Result<Arc<Self>, Error> {
+        let built = BuiltBackend {
+            store: self.store.clone(),
+            #[cfg(feature = "postgres")]
+            pool: self.pool.clone(),
+        };
+        Self::from_backend(built, match_ichiran)
+    }
+
+    fn from_backend(built: BuiltBackend, kani_match_ichiran: bool) -> Result<Arc<Self>, Error> {
         let BuiltBackend {
             store,
             #[cfg(feature = "postgres")]
             pool,
-        } = build_backend(url)?;
+        } = built;
         let no_conj_data = Arc::new(build_no_conj_data(&store)?);
         let is_arch = Arc::new(build_is_arch(&store)?);
         let reading_cache = Arc::new(new_reading_cache());
@@ -227,6 +260,7 @@ impl KaniranContext {
                 suffix_cache: Arc::new(SuffixCache::new()),
                 suffix_class: Arc::new(SuffixClass::new()),
                 reading_cache: reading_cache.clone(),
+                kani_match_ichiran,
             });
             Arc::new(build_counter_cache(&partial)?)
         };
@@ -242,6 +276,7 @@ impl KaniranContext {
                 suffix_cache: Arc::new(SuffixCache::new()),
                 suffix_class: Arc::new(SuffixClass::new()),
                 reading_cache: reading_cache.clone(),
+                kani_match_ichiran,
             });
             build_suffix_caches(&partial)?
         };
@@ -255,6 +290,7 @@ impl KaniranContext {
             suffix_cache: Arc::new(suffix_cache),
             suffix_class: Arc::new(suffix_class),
             reading_cache,
+            kani_match_ichiran,
         })))
     }
 
@@ -305,6 +341,7 @@ impl KaniranContext {
             suffix_cache: Arc::new(SuffixCache::new()),
             suffix_class: Arc::new(SuffixClass::new()),
             reading_cache: Arc::new(new_reading_cache()),
+            kani_match_ichiran: false,
         })))
     }
 

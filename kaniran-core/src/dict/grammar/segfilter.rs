@@ -1,4 +1,4 @@
-use crate::dict::errata::semi_final_prt;
+use crate::dict::errata::{semi_final_prt, KANI_FINAL_PRT};
 use crate::dict::grammar::penalty::{
     def_generic_penalty_body, filter_short_kana, DefGenericPenaltyOpts, PENALTY_LIST,
 };
@@ -43,11 +43,16 @@ pub fn penalty_short(l: &KaniLiteSegmentList, r: &KaniLiteSegmentList) -> Option
 /// particle that isn't actually in final position.
 pub fn penalty_semi_final(l: &KaniLiteSegmentList, r: &KaniLiteSegmentList) -> Option<Synergy> {
     let f = filter_in_seq_set(semi_final_prt());
+    // not in ichiran: KANI_FINAL_PRT counts too, unless match_ichiran is set
+    let kani_f = filter_in_seq_set(KANI_FINAL_PRT);
     def_generic_penalty_body(
         l,
         r,
         // dict-grammar.lisp:1004-1006 (test-left lambda over (apply 'filter-in-seq-set *semi-final-prt*))
-        |sl| sl.segments.iter().any(&f),
+        |sl| {
+            sl.segments.iter().any(&f)
+                || (!sl.kani_match_ichiran && sl.segments.iter().any(&kani_f))
+        },
         // dict-grammar.lisp:1007 (test-right = (constantly t))
         |_| true,
         &DefGenericPenaltyOpts {
@@ -256,6 +261,8 @@ pub static AUX_VERBS: &[i32] = &[
 /// words (ん, any word starting with く or え, いる, 来る) cut unknown text
 /// into pieces when they are let through (とっつぁん → つぁ + ん, 覺え →
 /// 覺 + え, 以來 → 以 + 來).
+///
+/// Under the `match_ichiran` setting it is [`def_segfilter_must_follow_body`].
 fn kani_must_not_follow_body<FL, FR>(
     seg_left: Option<&Arc<KaniLiteSegmentList>>,
     seg_right: &Arc<KaniLiteSegmentList>,
@@ -267,7 +274,9 @@ where
     FL: Fn(&Arc<KaniLiteSegment>) -> bool,
     FR: Fn(&Arc<KaniLiteSegment>) -> bool,
 {
-    if seg_right.kani_follows_unknown_text(seg_left.map_or(0, |left| left.end)) {
+    if !seg_right.kani_match_ichiran
+        && seg_right.kani_follows_unknown_text(seg_left.map_or(0, |left| left.end))
+    {
         return None;
     }
     def_segfilter_must_follow_body(seg_left, seg_right, filter_left, filter_right, allow_first)
@@ -750,11 +759,15 @@ fn kani_is_bare_noun(segment: &Arc<KaniLiteSegment>) -> bool {
 
 /// Not in ichiran, where ものの (2029030) is never a word. Keeps ものの
 /// "although" only when the word before it is not a bare noun:
-/// 猫耳ものの『綿の国星』 stays 猫耳 + もの + の.
+/// 猫耳ものの『綿の国星』 stays 猫耳 + もの + の. Off under the
+/// `match_ichiran` setting.
 pub fn kani_segfilter_mono_no(
     seg_left: Option<&Arc<KaniLiteSegmentList>>,
     seg_right: &Arc<KaniLiteSegmentList>,
 ) -> Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>> {
+    if seg_right.kani_match_ichiran {
+        return None;
+    }
     def_segfilter_must_follow_body(
         seg_left,
         seg_right,
@@ -785,11 +798,15 @@ fn kani_ends_in_copula_or_polite_form(segment: &Arc<KaniLiteSegment>) -> bool {
 /// Not in ichiran, where the particle もの (2780660) competes with the noun
 /// everywhere and wins at the end of a clause. Keeps the particle spelled
 /// もの only right after だ or a polite ending (大統領だもの); elsewhere もの
-/// is the noun. The もん spelling is not filtered.
+/// is the noun. The もん spelling is not filtered. Off under the
+/// `match_ichiran` setting.
 pub fn kani_segfilter_mono_particle(
     seg_left: Option<&Arc<KaniLiteSegmentList>>,
     seg_right: &Arc<KaniLiteSegmentList>,
 ) -> Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>> {
+    if seg_right.kani_match_ichiran {
+        return None;
+    }
     let is_particle = filter_in_seq_set(KANI_MONO_PARTICLE_SEQS);
     def_segfilter_must_follow_body(
         seg_left,
@@ -821,12 +838,13 @@ fn kani_is_short_long_vowel_word(segment: &Arc<KaniLiteSegment>) -> bool {
 /// Not in ichiran, where these words score below the cutoff and never
 /// appear. Keeps a one-character interjection lengthened with ー only at
 /// the start of a chunk (あー、そうか); anywhere else the ー lengthens the
-/// word before it (作曲家はー stays 作曲家 + は + ー).
+/// word before it (作曲家はー stays 作曲家 + は + ー). Off under the
+/// `match_ichiran` setting.
 pub fn kani_segfilter_short_long_vowel_word(
     seg_left: Option<&Arc<KaniLiteSegmentList>>,
     seg_right: &Arc<KaniLiteSegmentList>,
 ) -> Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>> {
-    if seg_right.start == 0 {
+    if seg_right.kani_match_ichiran || seg_right.start == 0 {
         return None;
     }
     def_segfilter_must_follow_body(
@@ -853,11 +871,15 @@ fn kani_is_rashii_tail(segment: &Arc<KaniLiteSegment>) -> bool {
 
 /// Not in ichiran. Drops しい, しく, しからぬ and the like right after a
 /// word built with the plural suffix ら, so 花嫁らしからぬ is 花嫁 +
-/// らしからぬ and not 花嫁ら + しからぬ (叱る).
+/// らしからぬ and not 花嫁ら + しからぬ (叱る). Off under the
+/// `match_ichiran` setting.
 pub fn kani_segfilter_rashii_tail(
     seg_left: Option<&Arc<KaniLiteSegmentList>>,
     seg_right: &Arc<KaniLiteSegmentList>,
 ) -> Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>> {
+    if seg_right.kani_match_ichiran {
+        return None;
+    }
     // Only a word that ends where the tail starts can block it; after
     // unknown text (厳しく with an unmatched 嚴) the tail stays.
     if !seg_left.is_some_and(|left| left.end == seg_right.start) {

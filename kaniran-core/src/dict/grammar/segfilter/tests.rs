@@ -15,6 +15,14 @@ fn resolved(
         .unwrap_or_else(|| vec![(seg_left.cloned(), Arc::clone(seg_right))])
 }
 
+/// A copy of `list` with the `match_ichiran` setting on, as the path
+/// search builds it under that setting.
+fn under_match_ichiran(list: &Arc<KaniLiteSegmentList>) -> Arc<KaniLiteSegmentList> {
+    let mut list = KaniLiteSegmentList::clone(list);
+    list.kani_match_ichiran = true;
+    Arc::new(list)
+}
+
 /// [`resolved`] for direct `def_segfilter_must_follow_body` calls.
 fn resolved_body<FL, FR>(
     seg_left: Option<&Arc<KaniLiteSegmentList>>,
@@ -2576,6 +2584,40 @@ mod segfilter_janai {
         assert_eq!(result[0].0.as_ref().unwrap().segments.len(), 1);
         assert_eq!(result[0].1.segments.len(), 2);
     }
+
+    #[test]
+    fn j_e_gap_r_janai_mixed_match_ichiran() {
+        // Under the match_ichiran setting the rule is ichiran's: the gap
+        // before the right word does not keep it.
+        let l = lite_sl(
+            0,
+            1,
+            vec![seg(
+                0,
+                1,
+                simple_word(999),
+                Some(info_with_seq_set(vec![999])),
+            )],
+        );
+        let r = lite_sl(
+            2,
+            3,
+            vec![
+                seg(
+                    2,
+                    3,
+                    simple_word(1296400),
+                    Some(info_with_seq_set(vec![1296400])),
+                ),
+                seg(2, 3, simple_word(999), Some(info_with_seq_set(vec![999]))),
+            ],
+        );
+        let result = super::resolved(segfilter_janai, Some(&l), &super::under_match_ichiran(&r));
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].0.as_ref().unwrap().segments.len(), 1);
+        assert_eq!(result[0].1.segments.len(), 1);
+        assert_eq!(result[0].1.segments[0].seq_set, vec![999]);
+    }
 }
 
 mod segfilter_nohayamete {
@@ -3159,6 +3201,30 @@ mod segfilter_dashi {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].0.as_ref().unwrap().segments.len(), 1);
         assert_eq!(result[0].1.segments.len(), 2);
+    }
+
+    #[test]
+    fn da_h_l_da_r_mixed_gap_match_ichiran() {
+        // Under the match_ichiran setting the rule is ichiran's: the gap
+        // before the right word does not keep it.
+        let l = lite_sl(
+            0,
+            1,
+            vec![seg(0, 1, Some(info_with_seq_set(vec![2089020])))],
+        );
+        let r = lite_sl(
+            2,
+            4,
+            vec![
+                seg(2, 4, Some(info_with_seq_set(vec![1157170]))),
+                seg(2, 4, Some(info_with_seq_set(vec![999]))),
+            ],
+        );
+        let result = super::resolved(segfilter_dashi, Some(&l), &super::under_match_ichiran(&r));
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].0.as_ref().unwrap().segments.len(), 1);
+        assert_eq!(result[0].1.segments.len(), 1);
+        assert_eq!(result[0].1.segments[0].seq_set, vec![999]);
     }
 
     #[test]
@@ -3808,6 +3874,25 @@ mod segfilter_honorific {
     }
 
     #[test]
+    fn h_h_gap_r_mixed_match_ichiran() {
+        // Under the match_ichiran setting the rule is ichiran's: the gap
+        // before the right word does not keep it.
+        let l = lite_sl(0, 1, vec![seg(0, 1, Some(info_with_seq_set(vec![999])))]);
+        let r = lite_sl(
+            2,
+            3,
+            vec![
+                seg(2, 3, Some(info_with_seq_set(vec![1247260]))),
+                seg(2, 3, Some(info_with_seq_set(vec![999]))),
+            ],
+        );
+        let result = super::resolved(segfilter_honorific, Some(&l), &super::under_match_ichiran(&r));
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].0.as_ref().unwrap().segments.len(), 1);
+        assert_eq!(result[0].1.segments.len(), 1);
+    }
+
+    #[test]
     fn h_i_gap_r_all_honor_empty() {
         // Not in ichiran: unknown text lies between left and right, so the
         // pair passes through unchanged. ichiran drops the matching right
@@ -3822,6 +3907,20 @@ mod segfilter_honorific {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].0.as_ref().unwrap().segments.len(), 1);
         assert_eq!(result[0].1.segments.len(), 1);
+    }
+
+    #[test]
+    fn h_i_gap_r_all_honor_empty_match_ichiran() {
+        // Under the match_ichiran setting the rule is ichiran's: the gap
+        // before the right word does not keep it.
+        let l = lite_sl(0, 1, vec![seg(0, 1, Some(info_with_seq_set(vec![999])))]);
+        let r = lite_sl(
+            2,
+            3,
+            vec![seg(2, 3, Some(info_with_seq_set(vec![1247260])))],
+        );
+        let result = super::resolved(segfilter_honorific, Some(&l), &super::under_match_ichiran(&r));
+        assert!(result.is_empty());
     }
 }
 
@@ -3960,6 +4059,7 @@ mod segfilter_mononi {
 /// not follow" rules, and the four filters for ものの, the particle もの,
 /// one-kana words lengthened with ー, and らしい after the plural ら.
 mod kani_rules {
+    use super::under_match_ichiran;
     use crate::dict::conj::ConjData;
     use crate::dict::dao::{ConjProp, KanaText, SimpleText};
     use crate::dict::grammar::segfilter::*;
@@ -4301,6 +4401,35 @@ mod kani_rules {
             }
         }
 
+        /// Under the match_ichiran setting the five rules drop their word
+        /// after unknown text, as ichiran does. The path search attaches no
+        /// cover table then.
+        #[test]
+        fn word_after_unknown_text_is_dropped_under_match_ichiran() {
+            for case in RULES {
+                let left = under_match_ichiran(&list(0, 1, &[OTHER], None));
+                let right = under_match_ichiran(&list(2, 3, &[case.right, OTHER], None));
+                let splits = (case.rule)(Some(&left), &right);
+                assert_eq!(right_seqs(&splits), vec![vec![OTHER.seq]], "{}", case.name);
+            }
+        }
+
+        /// Unknown text that starts the chunk: under the match_ichiran
+        /// setting each rule does what it does in ichiran with nothing
+        /// before the word.
+        #[test]
+        fn word_after_unknown_text_that_starts_the_chunk_follows_ichiran_under_match_ichiran() {
+            for case in RULES {
+                let right = under_match_ichiran(&list(2, 3, &[case.right, OTHER], None));
+                let splits = (case.rule)(None, &right);
+                if case.keeps_first_word {
+                    assert!(splits.is_none(), "{}", case.name);
+                } else {
+                    assert_eq!(right_seqs(&splits), vec![vec![OTHER.seq]], "{}", case.name);
+                }
+            }
+        }
+
         /// The rules without the exception still drop their word after
         /// unknown text: ん (segfilter-n) and のに after も (segfilter-mononi).
         #[test]
@@ -4372,6 +4501,16 @@ mod kani_rules {
                 let right = list(2, 5, &[MONO_NO], None);
                 assert!(kani_segfilter_mono_no(Some(&left), &right).is_none(), "{}", candidate.text);
             }
+        }
+
+        /// Under the match_ichiran setting the rule passes every pair.
+        #[test]
+        fn mono_no_rule_is_off_under_match_ichiran() {
+            let left = list(0, 2, &[NEKOMIMI], None);
+            let right = under_match_ichiran(&list(2, 5, &[MONO_NO, OTHER], None));
+            assert!(kani_segfilter_mono_no(Some(&left), &right).is_none());
+            let right = under_match_ichiran(&list(0, 3, &[MONO_NO, OTHER], None));
+            assert!(kani_segfilter_mono_no(None, &right).is_none());
         }
 
         #[test]
@@ -4447,6 +4586,16 @@ mod kani_rules {
             let left = list(0, 1, &[DA], None);
             let right = list(1, 3, &[MONO_PARTICLE, MONO_NOUN], None);
             assert!(kani_segfilter_mono_particle(Some(&left), &right).is_none());
+        }
+
+        /// Under the match_ichiran setting the rule passes every pair.
+        #[test]
+        fn mono_particle_rule_is_off_under_match_ichiran() {
+            let left = list(0, 1, &[word("の", 1469800)], None);
+            let right = under_match_ichiran(&list(1, 3, &[MONO_PARTICLE, MONO_NOUN], None));
+            assert!(kani_segfilter_mono_particle(Some(&left), &right).is_none());
+            let right = under_match_ichiran(&list(0, 2, &[MONO_PARTICLE, MONO_NOUN], None));
+            assert!(kani_segfilter_mono_particle(None, &right).is_none());
         }
 
         /// 単行本化 + の + もの
@@ -4526,6 +4675,16 @@ mod kani_rules {
             assert!(kani_segfilter_short_long_vowel_word(None, &right).is_none());
         }
 
+        /// Under the match_ichiran setting the rule passes every pair.
+        #[test]
+        fn short_long_vowel_word_rule_is_off_under_match_ichiran() {
+            let left = list(0, 3, &[noun("作曲家", 1297660)], None);
+            let right = under_match_ichiran(&list(3, 5, &[word("はー", 2069620), OTHER], None));
+            assert!(kani_segfilter_short_long_vowel_word(Some(&left), &right).is_none());
+            let right = under_match_ichiran(&list(2, 4, &[AA, OTHER], None));
+            assert!(kani_segfilter_short_long_vowel_word(None, &right).is_none());
+        }
+
         /// 作曲家 + は + ー: はー right after 作曲家
         #[test]
         fn short_long_vowel_word_after_a_word_is_dropped() {
@@ -4564,6 +4723,49 @@ mod kani_rules {
         }
     }
 
+    mod semi_final {
+        use super::*;
+        use crate::dict::grammar::segfilter::penalty_semi_final;
+
+        const MONO_KA: Candidate = word("ものか", 2130440);
+        const MONO_NO: Candidate = word("ものの", 2029030);
+        /// ね, a semi-final particle in ichiran as well
+        const NE: Candidate = word("ね", 2029080);
+
+        /// ものか and ものの followed by a word get the "semi-final not
+        /// final" penalty with kaniran's differences on.
+        #[test]
+        fn kaniran_final_particles_are_semi_final() {
+            for candidate in [MONO_KA, MONO_NO] {
+                let left = list(0, 3, &[candidate], None);
+                let right = list(3, 4, &[OTHER], None);
+                let penalty = penalty_semi_final(&left, &right);
+                assert_eq!(penalty.map(|synergy| synergy.score), Some(-15), "{}", candidate.text);
+            }
+        }
+
+        /// Under the match_ichiran setting they are not, as in ichiran.
+        #[test]
+        fn kaniran_final_particles_are_not_semi_final_under_match_ichiran() {
+            for candidate in [MONO_KA, MONO_NO] {
+                let left = under_match_ichiran(&list(0, 3, &[candidate], None));
+                let right = under_match_ichiran(&list(3, 4, &[OTHER], None));
+                assert!(penalty_semi_final(&left, &right).is_none(), "{}", candidate.text);
+            }
+        }
+
+        /// ichiran's own semi-final particles keep the penalty either way.
+        #[test]
+        fn ichiran_semi_final_particles_keep_the_penalty_under_both_settings() {
+            let left = list(0, 1, &[NE], None);
+            let right = list(1, 2, &[OTHER], None);
+            assert_eq!(penalty_semi_final(&left, &right).map(|synergy| synergy.score), Some(-15));
+            let left = under_match_ichiran(&left);
+            let right = under_match_ichiran(&right);
+            assert_eq!(penalty_semi_final(&left, &right).map(|synergy| synergy.score), Some(-15));
+        }
+    }
+
     mod rashii_tail {
         use super::*;
 
@@ -4586,6 +4788,14 @@ mod kani_rules {
             for text in ["し", "した", "して", "しか", "しかし", "しける", "しも", "らしい", "いしい"] {
                 assert!(!kani_is_rashii_tail(&lite(&word(text, 999))), "{text}");
             }
+        }
+
+        /// Under the match_ichiran setting the rule passes every pair.
+        #[test]
+        fn rashii_tail_rule_is_off_under_match_ichiran() {
+            let left = list(0, 4, &[KANKEISHA_RA], None);
+            let right = under_match_ichiran(&list(4, 6, &[SHII, OTHER], None));
+            assert!(kani_segfilter_rashii_tail(Some(&left), &right).is_none());
         }
 
         #[test]
