@@ -74,6 +74,8 @@ database_url = "memory:///path/to/jmdict.rkyv"
 export DATABASE_URL="memory:///path/to/jmdict.rkyv"
 ```
 
+kaniran's segmentation differs from ichiran's on purpose in a set of fixes. To get ichiran's output instead, turn them all off with `match_ichiran = true` in `kaniran.toml` or `MATCH_ICHIRAN=true` in the environment (the env var wins). Unset or `false` keeps the fixes on. The setting is read once, when the dictionary loads.
+
 ## 3. Use the CLI
 
 Build it once:

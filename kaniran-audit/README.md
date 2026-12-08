@@ -34,4 +34,8 @@ cargo run -p kaniran-audit --features rkyv --bin cli_full_test -- --path <cli_fu
 cargo run -p kaniran-audit --features rkyv --bin cli_full_test -- --path <cli_full>.parquet --write-ledger <bug id>
 # another ledger file
 ... --ledger <path>
+# ichiran's output: every fix off, no ledger, every sentence must equal ichiran's
+MATCH_ICHIRAN=true cargo run -p kaniran-audit --features rkyv --bin cli_full_test -- --path <cli_full>.parquet
 ```
+
+Under `MATCH_ICHIRAN=true` (or `match_ichiran = true` in `kaniran.toml`) the ledger is not read, ichiran's stored output is compared as stored, and `--write-ledger` is refused.
