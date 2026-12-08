@@ -16,11 +16,17 @@
 //! - `KANIRAN_LOG` — `tracing` filter when `RUST_LOG` is unset (default `info`)
 //! - `KANIRAN_MAX_TEXT_BYTES` — largest `text` accepted, in UTF-8 bytes
 //!   (default `16384`); longer inputs get `413`
+//! - `KANIRAN_MAX_BULK_TEXTS` — most texts in one `/segment/bulk` request
+//!   (default `1000`); more get `413`
+//! - `KANIRAN_MAX_BULK_BYTES` — most UTF-8 bytes summed over one
+//!   `/segment/bulk` request's texts (default `32768`); more get `413`
 //!
 //! # Routes
 //! - `GET /health` — liveness probe
 //! - `GET /segment?text=…&format=…&limit=…`
 //! - `POST /segment` — JSON body `{"text": …, "format": …, "limit": …}`
+//! - `POST /segment/bulk` — JSON body `{"texts": […], "format": …, "limit": …}`;
+//!   one result per text, in order
 //! - `GET /docs` — Swagger UI, backed by the spec at
 //!   `/api-docs/openapi.json`
 
@@ -28,10 +34,12 @@ pub mod config;
 mod error;
 mod handlers;
 mod openapi;
+#[cfg(test)]
+mod test_support;
 
 use std::sync::Arc;
 
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
 use tower_http::trace::TraceLayer;
 use utoipa::OpenApi;
@@ -54,6 +62,12 @@ pub struct AppState {
     /// Largest `text` accepted, in UTF-8 bytes (see
     /// [`Config::max_text_bytes`]).
     pub max_text_bytes: usize,
+    /// Most texts in one `/segment/bulk` request (see
+    /// [`Config::max_bulk_texts`]).
+    pub max_bulk_texts: usize,
+    /// Most UTF-8 bytes summed over one `/segment/bulk` request's texts
+    /// (see [`Config::max_bulk_bytes`]).
+    pub max_bulk_bytes: usize,
 }
 
 /// Assemble the router: routes, Swagger UI, the `tower-http`
@@ -65,6 +79,7 @@ pub fn build_router(state: AppState) -> Router {
             "/segment",
             get(handlers::segment_get).post(handlers::segment_post),
         )
+        .route("/segment/bulk", post(handlers::segment_bulk))
         .merge(SwaggerUi::new("/docs").url("/api-docs/openapi.json", ApiDoc::openapi()))
         .layer(TraceLayer::new_for_http())
         .with_state(state)

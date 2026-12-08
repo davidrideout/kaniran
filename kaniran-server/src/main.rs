@@ -24,6 +24,8 @@ async fn main() -> anyhow::Result<()> {
         ctx,
         default_limit: config.default_limit,
         max_text_bytes: config.max_text_bytes,
+        max_bulk_texts: config.max_bulk_texts,
+        max_bulk_bytes: config.max_bulk_bytes,
     };
     let app = build_router(state);
 

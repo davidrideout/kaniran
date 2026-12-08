@@ -16,8 +16,15 @@ use utoipa::OpenApi;
         crate::handlers::health,
         crate::handlers::segment_get,
         crate::handlers::segment_post,
+        crate::handlers::segment_bulk,
     ),
-    components(schemas(crate::handlers::SegmentParams, crate::error::ErrorBody)),
+    components(schemas(
+        crate::handlers::SegmentParams,
+        crate::handlers::BulkSegmentParams,
+        crate::handlers::BulkSegmentResponse,
+        crate::handlers::BulkSegmentResult,
+        crate::error::ErrorBody,
+    )),
     tags(
         (name = "segment", description = "Segmentation and romanization"),
         (name = "ops", description = "Operational endpoints"),

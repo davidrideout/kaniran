@@ -18,7 +18,8 @@ envconfig = "0.11"
 anyhow = "1"
 
 serde = { workspace = true }
-serde_json = { workspace = true }
+# raw_value: bulk results carry each rendered document without re-parsing it.
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror = { workspace = true }
 mimalloc = { workspace = true }
 

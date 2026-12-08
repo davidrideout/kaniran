@@ -19,6 +19,8 @@ DATABASE_URL=memory:///abs/path/to/snapshot.rkyv ./kaniran-server
 | `KANIRAN_DEFAULT_LIMIT` | `5` | Beam width when a request omits `limit` |
 | `KANIRAN_LOG` | `info` | `tracing` filter when `RUST_LOG` is unset |
 | `KANIRAN_MAX_TEXT_BYTES` | `16384` | Largest `text` accepted, in UTF-8 bytes (16 KiB ≈ 5,400 Japanese characters); longer → `413`. Pipeline heap grows with input length, about 4 KB per input byte for `v1` at beam width 5, so this bounds per-request memory |
+| `KANIRAN_MAX_BULK_TEXTS` | `1000` | Most texts in one `/segment/bulk` request; more → `413`. An anime subtitle file averages 732 dialogue lines (6,754 files, measured 2026-12-07) |
+| `KANIRAN_MAX_BULK_BYTES` | `32768` | Most UTF-8 bytes summed over one `/segment/bulk` request's texts; more → `413`. An anime subtitle file averages 24 KB of dialogue (same files) |
 
 ## Endpoints
 
@@ -27,6 +29,7 @@ DATABASE_URL=memory:///abs/path/to/snapshot.rkyv ./kaniran-server
 | `GET /health` | Liveness probe |
 | `GET /segment` | Segment/romanize; parameters as query string |
 | `POST /segment` | Same, parameters as a JSON body |
+| `POST /segment/bulk` | Many texts in one request, one result per text |
 | `GET /docs` | Swagger UI (interactive, try-it-out) |
 | `GET /api-docs/openapi.json` | Raw OpenAPI spec backing `/docs` |
 
@@ -270,13 +273,47 @@ Absent fields mean null/empty/false.
 }
 ```
 
+## `POST /segment/bulk`
+
+Many texts in one request: a list `texts` in place of `text`, and the same
+`format`, `limit`, `include_paths`, `include_entries` and `include_furigana`
+as `/segment`, applied to every text. The texts render one after another on
+one blocking thread.
+
+| Parameter | Type | Default | Meaning |
+|---|---|---|---|
+| `texts` | array of strings | *(required)* | The texts. Empty list → `400`; more than `KANIRAN_MAX_BULK_TEXTS` texts, or more than `KANIRAN_MAX_BULK_BYTES` bytes in all → `413` |
+| `format`, `limit`, `include_*` | | | As for `/segment` |
+
+The response is always `application/json`: `results` holds one entry per
+text, in input order. A text that renders gets `{"output": …}`: the JSON
+document `/segment` returns for `v1` / `v2`, or that text as a JSON string for
+`romanize` / `romanize-info`. A text `/segment` would reject, empty or longer
+than `KANIRAN_MAX_TEXT_BYTES`, or one whose rendering fails, gets
+`{"error": "<message>"}` in its place; the others still render.
+
+```
+$ curl -X POST …/segment/bulk -H 'Content-Type: application/json' \
+       -d '{"texts": ["見えるものがあるんだよ", "", "自分らしさってなんだろう"], "format": "romanize"}'
+{"results":[{"output":"mieru monogaaru n da yo"},{"error":"`text` must not be empty"},{"output":"jibunrashisa ttena n darō"}]}
+```
+
+`v2` without the entries table and furigana, at `limit=1`:
+
+```
+$ curl -X POST …/segment/bulk -H 'Content-Type: application/json' \
+       -d '{"texts": ["食べたい", "　"], "format": "v2", "limit": 1, "include_entries": false, "include_furigana": false}'
+{"results":[{"output":{"text":"食べたい","romanization":"tabetai","score":378,"tokens":[{"text":"食べ","reading":"たべ","romanization":"tabe","entry":1358280,"score":378,"conjugation":[{"entry":1358280,"steps":[{"form":"Continuative (~i)","pos":"v1"}],"base_form":"食べる","base_reading":"たべる","description":"Continuative (~i)"}],"compound":1},{"text":"たい","reading":"たい","romanization":"tai","entry":2017560,"score":378,"compound":1,"suffix":{"class":"tai","description":"want to... / would like to..."}}]}},{"error":"`text` must not be empty"}]}
+```
+
 ## Errors
 
 JSON body `{"error": "<message>"}` with the status code:
 
 | Status | When |
 |---|---|
-| `400` | Empty `text`, or unknown `format` |
+| `400` | Empty `text` or `texts`, or unknown `format` |
+| `413` | `text` longer than `KANIRAN_MAX_TEXT_BYTES`; `texts` over `KANIRAN_MAX_BULK_TEXTS` or `KANIRAN_MAX_BULK_BYTES` |
 | `422` | Malformed JSON body on `POST` |
 | `500` | Internal pipeline error |
 
