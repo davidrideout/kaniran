@@ -657,3 +657,15 @@ fn romanize_star_wordprop_fn_receives_romanized_and_word() {
     assert_eq!(word.text, "世界");
     assert_eq!(*prop, (5, "世界".to_string()));
 }
+
+/// ～ between two kana lengthens the word; under the match_ichiran setting
+/// it is punctuation, as in ichiran's output for the sentence.
+#[test]
+fn romanize_reads_a_stretched_word_as_one_word() {
+    let (joined, _) = romanize(&romanize_ctx(), "「いただきま~す」", romanize_traditional(), false).unwrap();
+    assert_eq!(joined.trim(), "\" itadakimasu\"");
+
+    let ctx = crate::test_support::shared_match_ichiran_ctx();
+    let (joined, _) = romanize(&ctx, "「いただきま~す」", romanize_traditional(), false).unwrap();
+    assert_eq!(joined.trim(), "\" itadaki ma~ su\"");
+}

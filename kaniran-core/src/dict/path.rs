@@ -10,6 +10,7 @@ use crate::dict::kani_katakana_fallback::{
     kani_katakana_fallback_allowed, kani_katakana_word_has_hiragana_entry,
 };
 use crate::dict::kani_seg_split_enum::KaniSegSplitEnum;
+use crate::dict::kani_stretched_word::{kani_stretched_end_words, kani_stretched_word_proxies};
 use crate::dict::grammar::suffix::resolve::{find_word_suffix, get_suffix_map};
 use crate::dict::grammar::synergy::Synergy;
 use crate::dict::kani_lite_segment_list::KaniLiteSegmentList;
@@ -351,7 +352,25 @@ pub fn join_substring_words_star_(
                 .with_suffix_map_temp(Some(Arc::clone(&suffix_map)))
                 .with_suffix_next_end(Some(end as i32))
                 .with_substring_hash(Arc::clone(&substring_hash));
-            let words = find_word_full(&ctx2, part, as_hiragana, counter)?;
+            let mut words = find_word_full(&ctx2, part, as_hiragana, counter)?;
+            // Not in ichiran: a stretch of the text with ー that the dictionary
+            // does not list as written is the word before a final ー
+            // (持ってますー) or a word looked up without the mark and with a
+            // vowel in its place (たーんと, そーだね, 頑張ろうー). Only here, on
+            // the text itself: the abbreviation rules build words of their own
+            // (じさー + ない) that must not be stretched.
+            if words.is_empty() && !ctx.kani_match_ichiran {
+                words = kani_stretched_end_words(&ctx2, part, end)?;
+                for proxy in kani_stretched_word_proxies(&ctx2, part)? {
+                    let seq = proxy.source.seq();
+                    let found = words.iter().any(|word| {
+                        matches!(word, KaniWordDispatchEnum::Proxy(found) if found.source.seq() == seq)
+                    });
+                    if !found {
+                        words.push(KaniWordDispatchEnum::Proxy(proxy));
+                    }
+                }
+            }
             // (mapcar (lambda (word) (make-segment :start start :end end :word word)) ...)
             let segments: Vec<Segment> = words
                 .into_iter()

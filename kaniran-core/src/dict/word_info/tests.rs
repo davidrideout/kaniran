@@ -1557,7 +1557,9 @@ mod simple_segment {
         ("荒いとこもある", &["荒い", "とこ", "も", "ある"]),
         ("あったかいとこ行こう", &["あったかい", "とこ", "行こう"]),
         ("ぶっちゃけ話", &["ぶっちゃけ", "話"]),
-        ("いけないわー", &["いけない", "わ", GAP]),
+        // Not ichiran's expectation (ichiran: いけない + わ + gap; see
+        // segmentation_test_under_match_ichiran): ー after a word lengthens it.
+        ("いけないわー", &["いけない", "わー"]),
         (
             "社長としてやっていけないわ",
             &["社長", "として", "やっていけない", "わ"],
@@ -2359,7 +2361,8 @@ mod simple_segment {
 
     /// Cases of [`SEGMENTATION_CASES`] whose expectation differs from
     /// ichiran's, with ichiran's expectation.
-    const ICHIRAN_SEGMENTATION_CASES: &[(&str, &[&str])] = &[("アレハレ", &["アレ", GAP])];
+    const ICHIRAN_SEGMENTATION_CASES: &[(&str, &[&str])] =
+        &[("アレハレ", &["アレ", GAP]), ("いけないわー", &["いけない", "わ", GAP])];
 
     /// Runs `cases` under `ctx`, an entry of `overrides` replacing the case
     /// with the same input, and reports every case that differs.

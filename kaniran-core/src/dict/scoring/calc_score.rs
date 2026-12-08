@@ -16,6 +16,7 @@ use crate::dict::errata::{
     semi_final_prt, skip_by_conj_data, test_conj_prop, COPULAE, FINAL_PRT, KANI_FINAL_PRT,
     KANI_NO_KANJI_MINIMUM, KANI_SKIP_SPELLINGS, NON_FINAL_PRT, SKIP_WORDS, WEAK_CONJ_FORMS,
 };
+use crate::dict::kani_stretched_word::{kani_stretched_compound_text, kani_stretched_source_text};
 use crate::dict::kani_word::{KaniSimpleTextDispatchEnum, KaniWordDispatchEnum};
 use crate::dict::scoring::score::{
     compare_common, get_non_arch_posi, is_arch as is_arch_fn, kanji_break_penalty,
@@ -46,7 +47,13 @@ pub fn calc_score(
         //                                 :use-length (mora-length (text reading))
         //                                 :score-mod (score-mod reading)))
         let base: &KaniWordDispatchEnum = score_base(comp);
-        let compound_text: Cow<'_, str> = text_fn(reading);
+        // Not in ichiran: a compound with a stretched end (持ってますー) is
+        // as long as the compound it stretches.
+        let stretched_text = if ctx.kani_match_ichiran { None } else { kani_stretched_compound_text(comp) };
+        let compound_text: Cow<'_, str> = match stretched_text {
+            Some(source) => Cow::Borrowed(source),
+            None => text_fn(reading),
+        };
         // ichiran: (mora-length (text reading))
         let use_length_rec: Option<i32> = Some(kani_mora_length(ctx, &compound_text) as i32);
         let score_mod_rec: Option<&ScoreMod> = Some(&comp.score_mod);
@@ -117,7 +124,13 @@ pub fn calc_score(
     let mut score: i32 = 1;
     let kanji_p = word_type(reading) == WordType::Kanji;
     let katakana_p = !kanji_p && count_char_class(&true_text(reading), CharClass::KatakanaUniq) > 0;
-    let text: String = text_fn(reading).into_owned();
+    // Not in ichiran: a stretched word (たーんと found as たんと) is scored
+    // by its dictionary spelling, so たーん is no longer than たん.
+    let stretched_text = if ctx.kani_match_ichiran { None } else { kani_stretched_source_text(reading) };
+    let text: String = match stretched_text {
+        Some(source) => source.to_string(),
+        None => text_fn(reading).into_owned(),
+    };
     let n_kanji = count_char_class(&text, CharClass::Kanji) as i32;
     // ichiran: (max 1 (mora-length text))
     let len: usize = kani_mora_length(ctx, &text).max(1);

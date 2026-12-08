@@ -8,6 +8,8 @@ use super::rules::{
 use crate::characters::char_class::{basic_split, SegmentKind};
 use crate::characters::helpers::char_class_hash;
 use crate::characters::kana::{normalize, NormalizationContext};
+use std::borrow::Cow;
+use crate::characters::kani_stretch_marks::kani_join_stretch_marks;
 use crate::conn::kani_context::KaniranContext;
 use crate::dict::word_info::dict_segment;
 use crate::dict::word_info_str::map_word_info_kana;
@@ -242,7 +244,13 @@ pub fn romanize(
         KaniRomanizeMethod::Kana => NormalizationContext::Kana,
         KaniRomanizeMethod::Method(_) => NormalizationContext::Default,
     };
-    let input = normalize(input, context);
+    // Not in ichiran: ～ between two kana is ー (た～んと), not punctuation.
+    let input = if ctx.kani_match_ichiran {
+        Cow::Borrowed(input)
+    } else {
+        kani_join_stretch_marks(input)
+    };
+    let input = normalize(&input, context);
     let mut definitions: Vec<(String, String)> = Vec::new();
     let mut parts: Vec<String> = Vec::new();
     for (split_type, split_text) in basic_split(&input) {
@@ -285,7 +293,13 @@ pub fn romanize_star_<P>(
         KaniRomanizeMethod::Kana => NormalizationContext::Kana,
         KaniRomanizeMethod::Method(_) => NormalizationContext::Default,
     };
-    let input = normalize(input, context);
+    // Not in ichiran: ～ between two kana is ー (た～んと), not punctuation.
+    let input = if ctx.kani_match_ichiran {
+        Cow::Borrowed(input)
+    } else {
+        kani_join_stretch_marks(input)
+    };
+    let input = normalize(&input, context);
     let mut result: Vec<RomanizeStarSegment<P>> = Vec::new();
     for (split_type, split_text) in basic_split(&input) {
         if split_type == SegmentKind::Word {

@@ -523,3 +523,24 @@ fn counters_carry_no_conjugation_analyses() {
     assert!(pair.get("conjugation").is_none());
     assert_entry_integrity(&value);
 }
+
+/// A stretched word's token quotes the input, mark included; the reading
+/// has ー in its place.
+#[test]
+fn stretched_word_token_keeps_the_mark_as_written() {
+    let value = render_limit_5("「いただきま~す」");
+    assert_eq!(token_texts(&value).concat(), "「いただきま~す」");
+    let word = word_token(&value, "いただきま~す");
+    assert_eq!(word["entry"], 1410800);
+    assert_eq!(word["reading"], "いただきまーす");
+    assert_entry_integrity(&value);
+}
+
+/// Under the match_ichiran setting the mark is punctuation, as in ichiran.
+#[test]
+fn stretch_mark_is_punctuation_under_match_ichiran() {
+    let value = render_limit_5_with(&crate::test_support::shared_match_ichiran_ctx(), "「いただきま~す」");
+    assert_eq!(token_texts(&value).concat(), "「いただきま~す」");
+    assert_eq!(word_token(&value, "いただき")["entry"], 1430200);
+    assert!(value["tokens"].as_array().unwrap().iter().all(|token| token["text"] != "いただきま~す"));
+}

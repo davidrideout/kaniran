@@ -13,6 +13,7 @@ pub mod kani_lite_top_array_item;
 pub mod kani_match_part;
 pub mod kani_reading_table;
 pub mod kani_seg_split_enum;
+pub mod kani_stretched_word;
 pub mod kani_unknown_katakana_run;
 pub mod kani_word;
 pub mod errata;

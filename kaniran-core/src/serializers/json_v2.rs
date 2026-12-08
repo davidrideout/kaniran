@@ -26,6 +26,7 @@ use serde::Serialize;
 
 use crate::characters::kana::NormalizationContext;
 use crate::characters::kani_spanned_normalize::{kani_normalize_spanned, KaniNormalizedSpans};
+use crate::characters::kani_stretch_marks::kani_join_stretch_marks;
 use crate::conn::kani_backend::KaniBackend;
 use crate::conn::kani_context::KaniranContext;
 use crate::conn::KaniDbError;
@@ -275,7 +276,14 @@ fn to_v2<P>(
         KaniRomanizeMethod::Kana => NormalizationContext::Kana,
         KaniRomanizeMethod::Method(_) => NormalizationContext::Default,
     };
-    let (_normalized, spans) = kani_normalize_spanned(text, context);
+    // Same ～ → ー pass as `romanize_star_`, one character for one, so
+    // `original_chars` still lines up with the spans.
+    let joined = if ctx.kani_match_ichiran {
+        std::borrow::Cow::Borrowed(text)
+    } else {
+        kani_join_stretch_marks(text)
+    };
+    let (_normalized, spans) = kani_normalize_spanned(&joined, context);
     let original_chars: Vec<char> = text.chars().collect();
 
     let builder = V2Builder {

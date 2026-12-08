@@ -907,3 +907,134 @@ fn word_reaching_out_of_a_katakana_word_goes_with_the_pieces() {
     let path = best_path_text_and_seq("ログイン情報をお忘れの場合は、下記に電子メールアドレスを入力して下さい。");
     assert!(has_run(&path, &[("電子", 1443320), ("メールアドレス", 2017400)]), "{path:?}");
 }
+
+/// ～ between two kana lengthens the word, which is found as the word it
+/// stretches.
+#[test]
+fn stretch_mark_between_kana_lengthens_the_word() {
+    // ichiran: いただき + ま + す
+    let path = best_path_text_and_seq("「いただきま~す」");
+    assert!(has_run(&path, &[("いただきまーす", 1410800)]), "{path:?}");
+
+    // ichiran: な + ん + だ
+    let path = best_path_text_and_seq("な~んだ。");
+    assert!(has_run(&path, &[("なーんだ", 2119750)]), "{path:?}");
+
+    // ichiran: ず (unknown) + っと (unknown)
+    let path = best_path_text_and_seq("私がRDを始めてから、ず〜っと見ています。");
+    assert!(has_run(&path, &[("ずーっと", 1006380)]), "{path:?}");
+
+    // a short katakana word; ichiran: ガ + ン
+    let path = best_path_text_and_seq("確かに、入らない申請をされるのってガ~ンって感じですよね。");
+    assert!(has_run(&path, &[("ガーン", 2207790)]), "{path:?}");
+
+    // a word the dictionary spells with ー; ichiran: ふ (unknown) + ん
+    let path = best_path_text_and_seq(
+        "ふ~ん、ひどい話だな。まあでも珍しいことではないのかな。あまり思い詰めるなとしか言えんね。",
+    );
+    assert!(has_run(&path, &[("ふーん", 1632520)]), "{path:?}");
+}
+
+/// ー inside a hiragana word stands for nothing or for the vowel it
+/// stretches.
+#[test]
+fn long_vowel_mark_inside_a_hiragana_word_is_dropped_or_its_vowel() {
+    // どうも; ichiran: どー (unknown) + も
+    let path = best_path_text_and_seq(
+        "当初は犬の体や境遇に戸惑うことも多かったため「まいったな、どーも」が口グセに。",
+    );
+    assert!(has_run(&path, &[("どーも", 1009000)]), "{path:?}");
+
+    // たまに; ichiran: たま + に
+    let path = best_path_text_and_seq("今ミクシィは全然やってないな。たま〜にアプリで遊ぶくらい。");
+    assert!(has_run(&path, &[("たまーに", 1634500)]), "{path:?}");
+
+    // おじさん; ichiran: おじ + さーん (unknown)
+    let path = best_path_text_and_seq("- リンクおじさーん！");
+    assert!(has_run(&path, &[("おじさーん", 2261490)]), "{path:?}");
+
+    // ふつう, ー at the end of the word; ichiran: ふつー (unknown)
+    let path = best_path_text_and_seq(
+        "つまり、ふつーのorg-modeとして使えるわけで、公開や下書きを保存しなくともローカルにファイルとして保存しておくこともできます。",
+    );
+    assert!(has_run(&path, &[("ふつー", 1497190)]), "{path:?}");
+}
+
+/// ー at the end of a word joins it, a word with kanji included.
+#[test]
+fn long_vowel_mark_after_a_word_joins_it() {
+    // ichiran: 届いた + ー (unknown)
+    let path = best_path_text_and_seq("PSVita届いたー！");
+    assert!(has_run(&path, &[("届いたー", 10253799)]), "{path:?}");
+
+    // ichiran: 歩いて + ー (unknown)
+    let path = best_path_text_and_seq("奴は5人を射殺して昏睡状態 俺は歩いてー");
+    assert!(has_run(&path, &[("俺", 1576870), ("は", 2028920), ("歩いてー", 10586640)]), "{path:?}");
+
+    // a particle; ichiran: よ + ねー
+    let path = best_path_text_and_seq("じゃないよねー");
+    assert!(has_run(&path, &[("じゃない", 10019840), ("よねー", 2667510)]), "{path:?}");
+
+    // かねぇ is itself found through another spelling and keeps its score;
+    // scored as that spelling, で + すかねぇー (空く) won; ichiran: かねぇ + ー
+    let path = best_path_text_and_seq("ほんとですかねぇー。");
+    assert!(has_run(&path, &[("です", 1628500), ("かねぇー", 10484018)]), "{path:?}");
+}
+
+/// ー at the end of a word that a grammar rule builds joins the whole word,
+/// not its last part.
+#[test]
+fn long_vowel_mark_after_a_compound_joins_the_compound() {
+    // without it: 持って + ますー (鱒, trout); ichiran: 持ってます + ー
+    let path = best_path_text_and_seq("これ持ってますー！");
+    assert!(has_text_run(&path, &["これ", "持ってますー"]), "{path:?}");
+
+    // without it: 食べ + とけー (時計, clock); ichiran: 食べとけ + ー
+    let path = best_path_text_and_seq("まだまだ成長するから、好きなもの食べとけー");
+    assert!(has_text_run(&path, &["もの", "食べとけー"]), "{path:?}");
+}
+
+/// ー after a particle at the end of a word is never read as a vowel.
+#[test]
+fn stretched_particle_at_the_end_is_not_read_as_a_vowel() {
+    // read as a vowel: 早 + くくれよー (くくれよう); ichiran: 早く + くれ + よー
+    let path = best_path_text_and_seq(
+        "疲れたー 9連勤もあと1時間半で終わりだぜー 給料早くくれよー",
+    );
+    assert!(has_text_run(&path, &["給料", "早く", "くれ", "よー"]), "{path:?}");
+}
+
+/// A mark that separates two words is left alone: after a longer katakana
+/// word, after kanji, after a small vowel.
+#[test]
+fn stretch_mark_that_separates_words_is_left_alone() {
+    let path = best_path_text_and_seq(
+        "また、プロローグでは「パストラール〜カタストロフ」は使用されず、「王城」と「戦い」に変更された。",
+    );
+    assert!(has_text_run(&path, &["パストラール", "カタストロフ"]), "{path:?}");
+
+    let path = best_path_text_and_seq("HPを見ると1500円〜となっていますが、1500円とはお猪口の事。");
+    assert!(has_text_run(&path, &["1500円", "となっています"]), "{path:?}");
+
+    // joined, なぁー is unknown before って
+    let path = best_path_text_and_seq(
+        "スーツケースを持って合流される先生や先輩がかっこいいなぁ〜って、憧れたものでした。",
+    );
+    assert!(has_run(&path, &[("なぁ", 2029110), ("って", 2086960)]), "{path:?}");
+}
+
+/// Under the match_ichiran setting a stretched word is cut as ichiran cuts
+/// it.
+#[test]
+fn stretched_words_are_cut_as_ichiran_cuts_them_under_match_ichiran() {
+    let ctx = crate::test_support::shared_match_ichiran_ctx();
+    let texts = |sentence: &str| -> Vec<String> {
+        best_path_words_with(&ctx, sentence)
+            .iter()
+            .map(|word| word["text"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    assert_eq!(texts("「いただきま~す」"), ["いただき", "ま", "す"]);
+    assert_eq!(texts("これ持ってますー！"), ["これ", "持ってます", "ー"]);
+    assert_eq!(texts("私がRDを始めてから、ず〜っと見ています。")[5..7], ["ず", "っと"]);
+}

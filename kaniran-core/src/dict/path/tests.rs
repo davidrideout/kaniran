@@ -513,14 +513,27 @@ mod join_substring_words {
     }
 
     /// ねこー ends with a long-vowel mark, so the slice ending one short
-    /// of the full length (ねこ) is still treated as final.
+    /// of the full length (ねこ) is still treated as final. ichiran's
+    /// output, under the match_ichiran setting.
     #[test]
     fn neko_lw_final_branch() {
-        let ctx = ctx();
+        let ctx = crate::test_support::shared_match_ichiran_ctx();
         let sls = join_substring_words(&ctx, "ねこー").unwrap();
         assert_eq!(
             summarize(&sls),
             vec![(0, 1, 8, vec![6]), (0, 2, 1, vec![16])]
+        );
+    }
+
+    /// Not in ichiran: ねこー is also 猫 lengthened (ねこ + ー), and こー is
+    /// こう (校, 項, 甲 and the rest), each scored as written without ー.
+    #[test]
+    fn neko_lw_stretched_words() {
+        let ctx = ctx();
+        let sls = join_substring_words(&ctx, "ねこー").unwrap();
+        assert_eq!(
+            summarize(&sls),
+            vec![(0, 1, 8, vec![6]), (0, 2, 1, vec![16]), (0, 3, 1, vec![16]), (1, 3, 67, vec![40])]
         );
     }
 

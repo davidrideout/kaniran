@@ -1,4 +1,5 @@
 use crate::dict::errata::{semi_final_prt, KANI_FINAL_PRT};
+use crate::dict::kani_stretched_word::kani_stretched_source_text;
 use crate::dict::grammar::penalty::{
     def_generic_penalty_body, filter_short_kana, DefGenericPenaltyOpts, PENALTY_LIST,
 };
@@ -825,14 +826,15 @@ const KANI_LONG_VOWEL_PARTICLE_SEQS: &[i32] = &[
     2853599, // よー
 ];
 
-/// One hiragana character followed only by ー, and not a particle: あー,
-/// えー, はー, もー.
+/// One hiragana character followed only by ー, not a particle, and not a
+/// word stretched with ー (わー found as わ): あー, えー, はー, もー.
 fn kani_is_short_long_vowel_word(segment: &Arc<KaniLiteSegment>) -> bool {
     let mut characters = segment.text.chars();
     characters.next().is_some_and(|first| ('ぁ'..='ゖ').contains(&first))
         && characters.next() == Some('ー')
         && characters.all(|character| character == 'ー')
         && !filter_in_seq_set(KANI_LONG_VOWEL_PARTICLE_SEQS)(segment)
+        && kani_stretched_source_text(&segment.source.word).is_none()
 }
 
 /// Not in ichiran, where these words score below the cutoff and never

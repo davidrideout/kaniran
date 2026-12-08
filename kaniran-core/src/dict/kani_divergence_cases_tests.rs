@@ -204,6 +204,12 @@ fn b10_cases() {
     check_cases(Some("B10"), KaniCaseSetting::Default);
 }
 
+/// A word stretched with ～ or ー is read as the word it stretches.
+#[test]
+fn b22_cases() {
+    check_cases(Some("B22"), KaniCaseSetting::Default);
+}
+
 /// Under the `match_ichiran` setting every case gives ichiran's best path.
 #[test]
 fn every_case_gives_ichiran_s_path_under_match_ichiran() {

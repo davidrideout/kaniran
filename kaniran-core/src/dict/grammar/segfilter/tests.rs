@@ -4669,6 +4669,36 @@ mod kani_rules {
             }
         }
 
+        /// わー, the particle わ stretched with ー: a proxy for わ.
+        fn stretched_wa() -> Arc<KaniLiteSegment> {
+            use crate::dict::kani_word::KaniSimpleTextDispatchEnum;
+            use crate::dict::text_classes::ProxyText;
+            let source = match kana("わ", 2029100) {
+                KaniWordDispatchEnum::Kana(row) => KaniSimpleTextDispatchEnum::Kana(row),
+                other => panic!("not a kana word: {other:?}"),
+            };
+            let mut stretched = segment(1, 3, &word("わー", 2029100));
+            stretched.word = KaniWordDispatchEnum::Proxy(ProxyText {
+                text: "わー".to_string(),
+                kana: "わー".to_string(),
+                source: Box::new(source),
+                state: SimpleText::default(),
+            });
+            let list = KaniLiteSegmentList::from_segment_list(&SegmentList {
+                segments: vec![Arc::new(stretched)],
+                start: 1,
+                end: 3,
+                top: None,
+                matches: 0,
+            });
+            Arc::clone(&list.segments[0])
+        }
+
+        #[test]
+        fn stretched_particle_is_not_a_short_long_vowel_word() {
+            assert!(!kani_is_short_long_vowel_word(&stretched_wa()));
+        }
+
         #[test]
         fn short_long_vowel_word_that_starts_the_chunk_is_kept() {
             let right = list(0, 2, &[AA], None);
