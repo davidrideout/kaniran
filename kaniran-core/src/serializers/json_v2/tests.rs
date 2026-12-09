@@ -544,3 +544,106 @@ fn stretch_mark_is_punctuation_under_match_ichiran() {
     assert_eq!(word_token(&value, "いただき")["entry"], 1430200);
     assert!(value["tokens"].as_array().unwrap().iter().all(|token| token["text"] != "いただきま~す"));
 }
+
+/// Member texts from v1 output of UD Japanese PUD sentences 6, 9, 58, 100.
+#[test]
+fn member_lengths_follow_the_written_compound() {
+    // Member texts spell the compound exactly.
+    assert_eq!(member_lengths("許可されている", 7, &["許可", "されて", "いる"]), [2, 3, 2]);
+    // Dictionary form longer than the written stem.
+    assert_eq!(member_lengths("堅苦しすぎる", 6, &["堅苦しい", "すぎる"]), [3, 3]);
+    assert_eq!(member_lengths("持っておらず", 6, &["持って", "おらない"]), [3, 3]);
+    // Last member written shorter than its dictionary text.
+    assert_eq!(member_lengths("身に着けてる", 6, &["身に着けて", "いる"]), [5, 1]);
+}
+
+/// Member texts from v1 output of 252k corpus sentences: a middle member
+/// written shorter than its dictionary text.
+#[test]
+fn member_lengths_match_later_members_from_the_right() {
+    assert_eq!(member_lengths("住んでないでしょ", 8, &["住んで", "いない", "でしょ"]), [3, 2, 3]);
+    assert_eq!(member_lengths("待っててください", 8, &["待って", "いて", "ください"]), [3, 1, 4]);
+    assert_eq!(
+        member_lengths("置いてっていただけないでしょう", 15, &["置いて", "いって", "いただけない", "でしょう"]),
+        [3, 2, 6, 4]
+    );
+    // Last member matched by its last char only.
+    assert_eq!(member_lengths("開拓してってる", 7, &["開拓", "して", "いって", "いる"]), [2, 2, 2, 1]);
+    // Neither side matches the last two members: 1 char each.
+    assert_eq!(member_lengths("考えてちゃ", 5, &["考えて", "いて", "は"]), [3, 1, 1]);
+}
+
+/// UD Japanese PUD sentences 9, 58 and 100: member tokens cover the written
+/// compound, and the tokens join back into the input.
+#[test]
+fn compound_members_quote_the_written_text() {
+    for (input, members) in [
+        ("ドレスコードが堅苦しすぎるのだろう。", ["堅苦し", "すぎる"]),
+        (
+            "他人の体の一部を購入し身に着けてるという全体的な概念は、「気持ち悪い」ところがいまだある、と彼女は言う。",
+            ["身に着けて", "る"],
+        ),
+        (
+            "医師はこれらのツールを持っておらず、処方パッドと、注射1つずつしかない、とマイリスは言った。",
+            ["持って", "おらず"],
+        ),
+    ] {
+        let value = render_limit_5(input);
+        let texts = token_texts(&value);
+        assert_eq!(texts.concat(), input);
+        let first = texts.iter().position(|text| text == members[0]).expect(members[0]);
+        assert_eq!(texts[first + 1], members[1], "{input}");
+        let tokens = value["tokens"].as_array().unwrap();
+        assert_eq!(tokens[first]["compound"], tokens[first + 1]["compound"], "{input}");
+        assert!(tokens[first]["compound"].is_u64(), "{input}");
+        assert_entry_integrity(&value);
+    }
+}
+
+/// 252k corpus sentences whose compound has a middle member written shorter
+/// than its dictionary text.
+#[test]
+fn contracted_middle_members_quote_the_written_text() {
+    for (input, members) in [
+        ("家で待っててください。", &["待って", "て", "ください"][..]),
+        ("- 私はここに住んでないでしょ?", &["住んで", "ない", "でしょ"][..]),
+        (
+            "できれば 手榴弾をひとつ 置いてっていただけないでしょうか",
+            &["置いて", "って", "いただけない", "でしょう"][..],
+        ),
+    ] {
+        let value = render_limit_5(input);
+        let texts = token_texts(&value);
+        assert_eq!(texts.concat(), input);
+        let first = texts.iter().position(|text| text == members[0]).expect(members[0]);
+        assert_eq!(&texts[first..first + members.len()], members, "{input}");
+        let tokens = value["tokens"].as_array().unwrap();
+        let compound = &tokens[first]["compound"];
+        assert!(compound.is_u64(), "{input}");
+        assert!(tokens[first..first + members.len()].iter().all(|token| &token["compound"] == compound));
+        assert_entry_integrity(&value);
+    }
+}
+
+/// Every kept path of UD Japanese PUD sentence 9 joins back into the input.
+#[test]
+fn every_kept_path_quotes_the_input() {
+    let input = "ドレスコードが堅苦しすぎるのだろう。";
+    let options = V2Options {
+        include_paths: true,
+        ..V2Options::default()
+    };
+    let document = render(&crate::test_support::shared_ctx(), input, method(), 5, options).unwrap();
+    let value: Value = serde_json::from_str(&document).unwrap();
+    let paths = value["paths"].as_array().expect("paths kept at limit 5");
+    assert!(paths.len() > 1);
+    for path in paths {
+        let joined: String = path["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|token| token["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(joined, input);
+    }
+}

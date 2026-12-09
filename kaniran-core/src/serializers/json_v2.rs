@@ -498,13 +498,24 @@ impl V2Builder<'_> {
         }
 
         // Members carry the compound's score (v1 gives them none of their
-        // own). They carry no offsets of their own either, so distribute the
-        // compound's span across them by each member's normalized length.
+        // own) and no offsets: `member_lengths` splits the compound's span.
         *compound_counter += 1;
         let id = *compound_counter;
-        let mut member_start = base + word_info.start.unwrap_or(0);
-        for member in &word_info.components {
-            let member_end = member_start + member.text.chars().count();
+        let compound_start = base + word_info.start.unwrap_or(0);
+        let compound_end = base + word_info.end.unwrap_or(0);
+        let member_texts: Vec<&str> = word_info
+            .components
+            .iter()
+            .map(|member| member.text.as_str())
+            .collect();
+        let lengths = member_lengths(
+            &word_info.text,
+            compound_end.saturating_sub(compound_start),
+            &member_texts,
+        );
+        let mut member_start = compound_start;
+        for (member, length) in word_info.components.iter().zip(lengths) {
+            let member_end = member_start + length;
             let placement = TokenPlacement {
                 start: member_start,
                 end: member_end,
@@ -993,6 +1004,76 @@ fn step_from_prop(prop: &ConjProp) -> V2Step {
 
 /// The display string: surface form first, deeper steps appended with
 /// `" via "`, negation/formality of the surface step trailing.
+/// Char length of each compound member's slice of a compound span of
+/// `span_len` chars. Member texts are dictionary text and can differ from the
+/// written compound (`堅苦しい` + `すぎる` over `堅苦しすぎる`, `いない` written
+/// `ない` in `住んでないでしょ`).
+///
+/// - From the left, members before the last: the prefix each shares with the
+///   rest of `compound_text`, stopping at the first that shares none.
+/// - From the right, the members after those: the suffix each shares with
+///   what is left, stopping at the first that shares none.
+/// - Members still unplaced: 1 char each, the last of them the rest.
+/// - Every match leaves 1 char per unplaced member; lengths sum to
+///   `span_len` (0-length members only when the span is shorter than the
+///   member count).
+fn member_lengths(compound_text: &str, span_len: usize, member_texts: &[&str]) -> Vec<usize> {
+    let compound_chars: Vec<char> = compound_text.chars().collect();
+    let chars_between = |from: usize, to: usize| {
+        let end = to.min(compound_chars.len());
+        &compound_chars[from.min(end)..end]
+    };
+    let count = member_texts.len();
+    let mut lengths = vec![0usize; count];
+
+    let mut left = 0usize; // members placed from the left
+    let mut left_end = 0usize;
+    while left + 1 < count {
+        let shared = member_texts[left]
+            .chars()
+            .zip(chars_between(left_end, span_len))
+            .take_while(|(member_char, compound_char)| member_char == *compound_char)
+            .count();
+        let room = span_len.saturating_sub(left_end).saturating_sub(count - left - 1);
+        let length = shared.min(room);
+        if length == 0 {
+            break;
+        }
+        lengths[left] = length;
+        left_end += length;
+        left += 1;
+    }
+
+    let mut right = count; // members from `right` on placed from the right
+    let mut right_start = span_len;
+    while right > left + 1 {
+        let index = right - 1;
+        let shared = member_texts[index]
+            .chars()
+            .rev()
+            .zip(chars_between(left_end, right_start).iter().rev())
+            .take_while(|(member_char, compound_char)| member_char == *compound_char)
+            .count();
+        let room = right_start.saturating_sub(left_end).saturating_sub(index - left);
+        let length = shared.min(room);
+        if length == 0 {
+            break;
+        }
+        lengths[index] = length;
+        right_start -= length;
+        right = index;
+    }
+
+    let mut position = left_end;
+    for index in left..right {
+        let remaining = right_start.saturating_sub(position);
+        let length = if index + 1 == right { remaining } else { remaining.min(1) };
+        lengths[index] = length;
+        position += length;
+    }
+    lengths
+}
+
 fn build_display(steps: &[V2Step]) -> String {
     let Some((surface, deeper)) = steps.split_last() else {
         return String::new();
