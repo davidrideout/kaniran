@@ -19,6 +19,7 @@ use utoipa::OpenApi;
         crate::handlers::segment_bulk,
     ),
     components(schemas(
+        crate::build_info::BuildInfo,
         crate::handlers::SegmentParams,
         crate::handlers::BulkSegmentParams,
         crate::handlers::BulkSegmentResponse,

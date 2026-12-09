@@ -22,7 +22,8 @@
 //!   `/segment/bulk` request's texts (default `32768`); more get `413`
 //!
 //! # Routes
-//! - `GET /health` — liveness probe
+//! - `GET /health` — liveness probe; JSON build timestamp, commit hash,
+//!   kaniran-core version
 //! - `GET /segment?text=…&format=…&limit=…`
 //! - `POST /segment` — JSON body `{"text": …, "format": …, "limit": …}`
 //! - `POST /segment/bulk` — JSON body `{"texts": […], "format": …, "limit": …}`;
@@ -30,6 +31,7 @@
 //! - `GET /docs` — Swagger UI, backed by the spec at
 //!   `/api-docs/openapi.json`
 
+pub mod build_info;
 pub mod config;
 mod error;
 mod handlers;

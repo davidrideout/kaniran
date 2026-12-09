@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use utoipa::{IntoParams, ToSchema};
 
+use crate::build_info::BuildInfo;
 use crate::error::{ApiError, ErrorBody};
 use crate::AppState;
 
@@ -63,15 +64,15 @@ pub struct SegmentParams {
     pub include_furigana: Option<bool>,
 }
 
-/// Liveness probe.
+/// Liveness probe; the body is the build's identity.
 #[utoipa::path(
     get,
     path = "/health",
     tag = "ops",
-    responses((status = 200, description = "Service is up", body = String))
+    responses((status = 200, description = "Service is up; build timestamp, commit hash, kaniran-core version", body = BuildInfo))
 )]
-pub async fn health() -> &'static str {
-    "ok"
+pub async fn health() -> Json<BuildInfo> {
+    Json(BuildInfo::current())
 }
 
 /// `GET /segment?text=…&format=…&limit=…`.
@@ -665,6 +666,22 @@ mod tests {
             let single = settings(format).render(&ctx, SELF).expect("render");
             assert_eq!(std::str::from_utf8(&bytes).expect("UTF-8"), single);
         }
+    }
+
+    #[tokio::test]
+    async fn health_reports_build_identity_as_json() {
+        let response = health().await.into_response();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.headers()[CONTENT_TYPE], "application/json");
+        let current = BuildInfo::current();
+        assert_eq!(
+            body_json(response).await,
+            serde_json::json!({
+                "build_timestamp": current.build_timestamp,
+                "commit_hash": current.commit_hash,
+                "kaniran_core_version": env!("CARGO_PKG_VERSION"),
+            })
+        );
     }
 
     #[tokio::test]

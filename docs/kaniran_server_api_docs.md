@@ -22,11 +22,28 @@ DATABASE_URL=memory:///abs/path/to/snapshot.rkyv ./kaniran-server
 | `KANIRAN_MAX_BULK_TEXTS` | `1000` | Most texts in one `/segment/bulk` request; more → `413`. An anime subtitle file averages 732 dialogue lines (6,754 files, measured 2026-12-07) |
 | `KANIRAN_MAX_BULK_BYTES` | `32768` | Most UTF-8 bytes summed over one `/segment/bulk` request's texts; more → `413`. An anime subtitle file averages 24 KB of dialogue (same files) |
 
+### Docker image
+
+The image carries the FST archive at `/data/kaniran.rkyv`, and
+`DATABASE_URL` points there:
+
+```sh
+docker run --rm -p 3000:3000 ghcr.io/davidrideout/kaniran-server:latest
+```
+
+Build and push (linux/amd64, tagged `:<commit>` and `:latest`; needs
+`docker login ghcr.io`):
+
+```sh
+KANIRAN_FST_RKYV=/abs/path/to/kaniran_jmdict_2026_12_09_fst.rkyv \
+  make kaniran-server-build-and-push
+```
+
 ## Endpoints
 
 | Method + path | Purpose |
 |---|---|
-| `GET /health` | Liveness probe |
+| `GET /health` | Liveness probe; build timestamp, commit hash, kaniran-core version |
 | `GET /segment` | Segment/romanize; parameters as query string |
 | `POST /segment` | Same, parameters as a JSON body |
 | `POST /segment/bulk` | Many texts in one request, one result per text |
@@ -37,8 +54,18 @@ DATABASE_URL=memory:///abs/path/to/snapshot.rkyv ./kaniran-server
 
 ```
 $ curl http://127.0.0.1:3000/health
-ok
+{"build_timestamp":"2026-12-08T05:00:35Z","commit_hash":"964bce7b-dirty","kaniran_core_version":"0.3.0"}
 ```
+
+| Field | Meaning |
+|---|---|
+| `build_timestamp` | UTC build time, ISO 8601 |
+| `commit_hash` | Short commit hash the binary was built from; `-dirty` suffix when the tree had uncommitted changes |
+| `kaniran_core_version` | kaniran-core crate version |
+
+`build_timestamp` and `commit_hash` are compiled in from `KANIRAN_BUILD_TIMESTAMP` /
+`KANIRAN_GIT_COMMIT` (the Makefile sets both); a plain `cargo build` reports
+`unknown` for each.
 
 ## `GET /segment` / `POST /segment`
 
