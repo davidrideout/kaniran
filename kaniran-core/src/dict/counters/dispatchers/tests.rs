@@ -140,3 +140,70 @@ fn empty_counter_kana_no_head_lookup() {
     let out = counter_join(&c, 1, "いち".into(), String::new());
     assert_eq!(out, "いち");
 }
+
+// --- build_counter_cache ---
+
+/// Every build of the cache lists each counter's recipes in the same order,
+/// in both settings.
+#[test]
+fn counter_cache_is_the_same_in_every_build() {
+    for ctx in [crate::test_support::shared_ctx(), crate::test_support::shared_match_ichiran_ctx()] {
+        let first = build_counter_cache(&ctx).expect("build_counter_cache");
+        for _ in 0..7 {
+            let next = build_counter_cache(&ctx).expect("build_counter_cache");
+            assert_eq!(next.len(), first.len());
+            for (text, recipes) in &first {
+                assert_eq!(
+                    format!("{:?}", next[text]),
+                    format!("{recipes:?}"),
+                    "{text}, match_ichiran {}",
+                    ctx.kani_match_ichiran,
+                );
+            }
+        }
+    }
+}
+
+/// Two entries of one counter that tie on score come in ichiran's order, in
+/// both settings. Sentences, readings and entry ids from ichiran's output
+/// for the 252k corpus (2026-06-09).
+#[test]
+fn tied_counters_come_in_ichiran_s_order() {
+    type TiedWord = (&'static str, &'static [(i32, &'static str)]);
+    let cases: &[(&str, &[TiedWord])] = &[
+        ("1日なら平気だ", &[("1日", &[(2083110, "ついたち"), (2083100, "いちにち")])]),
+        ("全機2重3重に取り囲め", &[
+            ("2重", &[(2108240, "にじゅう"), (1335730, "ふたえ")]),
+            ("3重", &[(2108240, "さんじゅう"), (1335730, "みえ")]),
+        ]),
+        ("次の除湿機(2品番)が対象となります", &[("2品", &[(2648780, "にひん"), (1583470, "ふたしな")])]),
+        ("- ニンニク 1/2片", &[("2片", &[(2452360, "ふたひら"), (2452350, "にへん")])]),
+        // counter + 目: the other way round
+        ("術後14日目以降", &[(
+            "14日目",
+            &[(2083100, "じゅう\u{200b}よんにちめ"), (2083110, "じゅうよっかめ")],
+        )]),
+        ("主要三品目", &[("三品目", &[(1583470, "みしなめ"), (2648780, "さんぴんめ")])]),
+        // one entry, two readings: not decided by the cache order
+        ("彼は新しい手袋を1組買った。", &[("1組", &[(1397450, "いちくみ"), (1397450, "ひとくみ")])]),
+    ];
+    for ctx in [crate::test_support::shared_ctx(), crate::test_support::shared_match_ichiran_ctx()] {
+        for (sentence, tied_words) in cases {
+            let words = crate::dict::kani_divergence_tests::best_path_words_with(&ctx, sentence);
+            for (text, expected) in *tied_words {
+                let shown: Vec<(i64, String)> = words
+                    .iter()
+                    .filter_map(|word| word["alternative"].as_array())
+                    .filter(|alternatives| alternatives[0]["text"] == *text)
+                    .flatten()
+                    .map(|word| {
+                        (word["seq"].as_i64().expect("seq"), word["kana"].as_str().expect("kana").to_string())
+                    })
+                    .collect();
+                let expected: Vec<(i64, String)> =
+                    expected.iter().map(|(seq, kana)| (i64::from(*seq), kana.to_string())).collect();
+                assert_eq!(shown, expected, "{text} in {sentence}, match_ichiran {}", ctx.kani_match_ichiran);
+            }
+        }
+    }
+}

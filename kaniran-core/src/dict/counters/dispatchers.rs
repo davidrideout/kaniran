@@ -39,7 +39,11 @@ pub fn build_counter_cache(ctx: &KaniranContext) -> Result<CounterCache, crate::
     let specials = special_counters();
     let foreign_set: std::collections::HashSet<i32> = COUNTER_FOREIGN.iter().copied().collect();
 
-    for (seq, (kanji, kana)) in &readings {
+    // Ascending seq: ichiran's order for tied entries (1日: ついたち, いちにち).
+    let mut seqs: Vec<&i32> = readings.keys().collect();
+    seqs.sort_unstable();
+    for seq in seqs {
+        let (kanji, kana) = &readings[seq];
         if let Some(special_fn) = specials.get(seq) {
             for entry in special_fn(kanji, kana) {
                 add_args(&mut cache, entry);
