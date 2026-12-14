@@ -2,7 +2,7 @@
 #
 # kaniran-server-build-and-push
 #   Builds the kaniran-server image with the FST archive at $KANIRAN_FST_RKYV
-#   copied in as /data/kaniran.rkyv, stamps the commit + UTC build time
+#   copied in as /code/kaniran.rkyv, stamps the commit + UTC build time
 #   (reported by GET /health), and pushes it to ghcr.io as :<commit> and
 #   :latest. Needs `docker login ghcr.io` first.
 #

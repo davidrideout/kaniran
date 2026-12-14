@@ -24,8 +24,9 @@ DATABASE_URL=memory:///abs/path/to/snapshot.rkyv ./kaniran-server
 
 ### Docker image
 
-The image carries the FST archive at `/data/kaniran.rkyv`, and
-`DATABASE_URL` points there:
+Everything added to the image is under `/code`: the server at
+`/code/kaniran-server` and the FST archive at `/code/kaniran.rkyv`, where
+`DATABASE_URL` points:
 
 ```sh
 docker run --rm -p 3000:3000 ghcr.io/davidrideout/kaniran-server:latest
