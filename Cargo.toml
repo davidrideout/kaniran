@@ -3,7 +3,7 @@ resolver = "2"
 members = ["kaniran-core", "kaniran-cli", "kaniran-audit", "kaniran-loader", "kaniran-server"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/davidrideout/kaniran"

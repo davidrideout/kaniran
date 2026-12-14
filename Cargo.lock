@@ -1624,7 +1624,7 @@ dependencies = [
 
 [[package]]
 name = "kaniran-audit"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "arrow",
  "clap",
@@ -1643,7 +1643,7 @@ dependencies = [
 
 [[package]]
 name = "kaniran-cli"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "kaniran-core",
@@ -1652,7 +1652,7 @@ dependencies = [
 
 [[package]]
 name = "kaniran-core"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "config",
@@ -1674,7 +1674,7 @@ dependencies = [
 
 [[package]]
 name = "kaniran-loader"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "fancy-regex",
@@ -1694,7 +1694,7 @@ dependencies = [
 
 [[package]]
 name = "kaniran-server"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "axum",
