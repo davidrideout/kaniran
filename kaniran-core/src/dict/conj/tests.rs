@@ -527,6 +527,106 @@ mod conj_info_json_star_ {
         .unwrap();
         assert_eq!(json(&result), only_one, "conj-ids v1");
     }
+
+    /// The conjugated entry 組み合わせられた reached from both 組み合う
+    /// (1397460) and 組み合わさる (2658370); the other entry with that
+    /// surface comes from 組み合わせる alone.
+    pub(super) fn kumiawaserareta_seq() -> i32 {
+        crate::test_support::conj_entry_seqs("組み合わせられた")
+            .into_iter()
+            .find(|seq| crate::test_support::resolve_base_seqs(*seq) == [1397460, 2658370])
+            .expect("組み合わせられた from 組み合う and 組み合わさる")
+    }
+
+    /// The 組み合う chain of 組み合わせられた, the only entry ichiran 3d8f543
+    /// keeps (.80, ichiran_latest, upstream conj-info-json* loaded over
+    /// a97280c, `:text "組み合わせられた"`, `:has-gloss` nil and t).
+    pub(super) const KUMIAWASERARETA_KUMIAU: &str = r#"[{"prop":[{"pos":"v1","type":"Past (~ta)"}],"via":[{"prop":[{"pos":"v5u","type":"Causative-Passive"}],"reading":"組み合う 【くみあう】","gloss":[{"pos":"[vi,v5u]","gloss":"to form a partnership or association; to join together; to grapple with"}],"readok":true}],"readok":true}]"#;
+
+    /// A via entry with no original text is dropped: 組み合わせられた has no
+    /// original text on its 組み合わさる chain, so only the 組み合う chain is
+    /// left, with or without a required gloss.
+    /// Source: "なぜ動物と組み合わせられたかについては、人々が暦を覚えやすくするために、
+    /// 身近な動物を割り当てたという説(後漢の王充『論衡』)や、…" (Wikipedia, 十二支;
+    /// 252k corpus idx 190393).
+    #[test]
+    fn via_without_original_text_dropped() {
+        let ctx = ctx_from_env();
+        let seq = kumiawaserareta_seq();
+        for has_gloss in [false, true] {
+            let result = conj_info_json_star_(
+                &ctx,
+                seq,
+                None,
+                FilterPropsText::One("組み合わせられた"),
+                has_gloss,
+            )
+            .unwrap();
+            assert_eq!(json(&result), KUMIAWASERARETA_KUMIAU, "has_gloss={has_gloss}");
+        }
+    }
+
+    /// Under the match_ichiran setting the 組み合わさる chain stays, with
+    /// readok empty (.80, ichiran-cli-latest = a97280c on ichiran_latest,
+    /// `:text "組み合わせられた" :has-gloss nil`). Same source sentence as
+    /// [`via_without_original_text_dropped`].
+    #[test]
+    fn via_without_original_text_kept_under_match_ichiran() {
+        let ctx = crate::test_support::shared_match_ichiran_ctx();
+        let expected = r#"[{"prop":[{"pos":"v1","type":"Past (~ta)"}],"via":[{"prop":[{"pos":"v5u","type":"Causative-Passive"}],"reading":"組み合う 【くみあう】","gloss":[{"pos":"[vi,v5u]","gloss":"to form a partnership or association; to join together; to grapple with"}],"readok":true}],"readok":true},{"prop":[{"pos":"v1","type":"Past (~ta)"}],"via":[{"prop":[{"pos":"v5r","type":"Potential"}],"reading":"組み合わさる 【くみあわさる】","gloss":[{"pos":"[vi,v5r]","gloss":"to interlace; to fit together; to combine; to mingle"}],"readok":[]}],"readok":[]}]"#;
+        let result = conj_info_json_star_(
+            &ctx,
+            kumiawaserareta_seq(),
+            None,
+            FilterPropsText::One("組み合わせられた"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(json(&result), expected);
+    }
+
+    /// ハラしたり's chain through ハラす (2858543) to はる resolves only
+    /// without a required gloss (.80, ichiran_latest, a97280c and 3d8f543
+    /// alike, `:text "ハラしたり" :has-gloss nil`).
+    const HARASHITARI_UNRESOLVED: &str = r#"[{"prop":[{"pos":"v5s","type":"Alternative (~tari)"}],"via":[{"prop":[{"pos":"v5r","type":"Causative (~su)"}],"reading":"はる","gloss":[{"pos":"[aux-v,v5r]","gloss":"to do","info":"after the -nai or -masu stem of a verb; honorific strength varies"}],"readok":[]}],"readok":[]}]"#;
+
+    /// A via entry whose chain comes back empty is dropped: with a required
+    /// gloss, ハラしたり's chain has none (.80, ichiran_latest, 3d8f543,
+    /// `:has-gloss t` → []). Without one the chain resolves and the entry
+    /// stays. Input from a scan of every via conjugation in the archive: no
+    /// sentence in the 252k or 1.5M corpus reaches an empty chain, and a
+    /// sentence never asks for a gloss on a conjugated entry like this one.
+    #[test]
+    fn via_with_empty_chain_dropped() {
+        let ctx = ctx_from_env();
+        let seq = crate::test_support::conj_entry_seq("ハラしたり");
+        let result =
+            conj_info_json_star_(&ctx, seq, None, FilterPropsText::One("ハラしたり"), true).unwrap();
+        assert_eq!(json(&result), "[]", "has_gloss=true");
+        let result =
+            conj_info_json_star_(&ctx, seq, None, FilterPropsText::One("ハラしたり"), false).unwrap();
+        assert_eq!(json(&result), HARASHITARI_UNRESOLVED, "has_gloss=false");
+    }
+
+    /// Under the match_ichiran setting the entry stays with only its prop
+    /// (.80, ichiran-cli-latest = a97280c on ichiran_latest,
+    /// `:text "ハラしたり" :has-gloss t`). Same input as
+    /// [`via_with_empty_chain_dropped`].
+    #[test]
+    fn via_with_empty_chain_kept_under_match_ichiran() {
+        let ctx = crate::test_support::shared_match_ichiran_ctx();
+        let seq = crate::test_support::conj_entry_seq("ハラしたり");
+        let result =
+            conj_info_json_star_(&ctx, seq, None, FilterPropsText::One("ハラしたり"), true).unwrap();
+        assert_eq!(
+            json(&result),
+            r#"[{"prop":[{"pos":"v5s","type":"Alternative (~tari)"}]}]"#,
+            "has_gloss=true"
+        );
+        let result =
+            conj_info_json_star_(&ctx, seq, None, FilterPropsText::One("ハラしたり"), false).unwrap();
+        assert_eq!(json(&result), HARASHITARI_UNRESOLVED, "has_gloss=false");
+    }
 }
 
 mod conj_info_json {
@@ -609,9 +709,31 @@ mod conj_info_json {
         let ctx = ctx_from_env();
         let both = r#"[{"prop":[{"pos":"v1","type":"Continuative (~i)"}],"reading":"慰める 【なぐさめる】","gloss":[{"pos":"[vt,v1]","gloss":"to comfort; to console; to amuse"}],"readok":true},{"prop":[{"pos":"v5m","type":"Imperative"}],"reading":"慰む 【なぐさむ】","gloss":[{"pos":"[v5m,vi]","gloss":"to feel comforted; to be in good spirits; to feel better; to forget one's worries"},{"pos":"[vt,v5m]","gloss":"to trifle with; to fool around with"}],"readok":true}]"#;
         let result = conj_info_json(&ctx, 1156880, None, FilterPropsText::One("慰め"), false)
-            
+
             .unwrap();
         assert_eq!(json(&result), both);
+    }
+
+    /// 組み合わせられた shows only its 組み合う chain under both settings: the
+    /// readok filter removes the 組み合わさる chain the match_ichiran setting
+    /// keeps (.80, conj-info-json on a97280c and on 3d8f543, both
+    /// ichiran_latest). Source sentence: Wikipedia 十二支, see
+    /// `conj_info_json_star_::via_without_original_text_dropped`.
+    #[test]
+    fn via_without_original_text_same_output_under_both_settings() {
+        use super::conj_info_json_star_::{kumiawaserareta_seq, KUMIAWASERARETA_KUMIAU};
+        let seq = kumiawaserareta_seq();
+        for ctx in [ctx_from_env(), crate::test_support::shared_match_ichiran_ctx()] {
+            let result =
+                conj_info_json(&ctx, seq, None, FilterPropsText::One("組み合わせられた"), false)
+                    .unwrap();
+            assert_eq!(
+                json(&result),
+                KUMIAWASERARETA_KUMIAU,
+                "match_ichiran={}",
+                ctx.kani_match_ichiran
+            );
+        }
     }
 }
 

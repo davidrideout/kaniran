@@ -337,6 +337,9 @@ pub fn print_conj_info(
 /// Builds the per-conjugation JSON objects (prop list, reading, gloss,
 /// and any `via` chain) for an entry's conjugation data, recursing into
 /// [`crate::dict::conj::conj_info_json`] for `via`-linked sources.
+/// A `via` entry with no original text, or whose `via` chain comes back
+/// empty, is dropped, as in ichiran 3d8f543 (2026-07-04); the
+/// `match_ichiran` setting keeps it, as ichiran a97280c does.
 pub fn conj_info_json_star_(
     ctx: &KaniranContext,
     seq: i32,
@@ -443,6 +446,11 @@ pub fn conj_info_json_star_(
             }
             // dict.lisp:1688 (progn (let ((cij (conj-info-json via …))) …) (push via via-used))
             Some(via) => {
+                // ichiran 3d8f543 (unless orig-text (return-from outer nil)); off
+                // under the match_ichiran setting.
+                if orig_text.is_empty() && !ctx.kani_match_ichiran {
+                    continue;
+                }
                 let cij = conj_info_json(
                     ctx,
                     via,
@@ -461,6 +469,10 @@ pub fn conj_info_json_star_(
                         .unwrap_or(Value::Array(Vec::new()));
                     js.insert("via".to_owned(), Value::Array(cij));
                     js.insert("readok".to_owned(), readok);
+                } else if !ctx.kani_match_ichiran {
+                    // ichiran 3d8f543 (if cij … (return-from outer nil)); off
+                    // under the match_ichiran setting.
+                    continue;
                 }
                 via_used.push(via);
             }
