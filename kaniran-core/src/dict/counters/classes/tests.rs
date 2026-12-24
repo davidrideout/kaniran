@@ -156,6 +156,7 @@ fn make_ct(number: u128, kana: &str) -> CounterText {
         common: Common::Inherit,
         allowed: Vec::new(),
         foreign: false,
+        kani_number: None,
     }
 }
 

@@ -1168,6 +1168,7 @@ mod word_type {
             common: Common::Inherit,
             allowed: Vec::new(),
             foreign: false,
+            kani_number: None,
         })
     }
 
@@ -1578,6 +1579,7 @@ mod set_word_conjugations {
             common: Common::Inherit,
             allowed: Vec::new(),
             foreign: false,
+            kani_number: None,
         });
         let mut w = KaniWordDispatchEnum::Counter(Box::new(counter));
         set_word_conjugations(&mut w, Some(WordConjugations::Root));
@@ -1668,6 +1670,7 @@ mod word_conjugations {
             common: Common::Inherit,
             allowed: Vec::new(),
             foreign: false,
+            kani_number: None,
         });
         assert!(word_conjugations(&KaniWordDispatchEnum::Counter(Box::new(counter))).is_none());
     }

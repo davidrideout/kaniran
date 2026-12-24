@@ -14,6 +14,7 @@ use crate::dict::text_classes::{CompoundText, ProxyText, ScoreMod};
 use crate::dict::word_info::WordInfo;
 use crate::dict::word_info_str::{reading_str_star_, word_info_reading_str};
 use crate::numbers::constants::{DIGIT_KANJI_DEFAULT, POWER_KANJI};
+use crate::numbers::kani_number_reading::KaniNumberForm;
 use crate::numbers::kanji_form::number_to_kanji;
 use std::borrow::Cow;
 
@@ -216,6 +217,10 @@ pub fn get_kanji(
         // (concatenate 'string (number-to-kanji (number-value obj)) (counter-text obj))
         KaniWordDispatchEnum::Counter(c) => {
             let base = c.base();
+            // Not in ichiran: a decimal, a time or a date keeps its digits (2.5倍).
+            if matches!(base.kani_number, Some(KaniNumberForm::Decimal { .. } | KaniNumberForm::Spoken(_))) {
+                return Ok(Some(format!("{}{}", base.number_text, base.text)));
+            }
             let prefix = number_to_kanji(base.number, DIGIT_KANJI_DEFAULT, POWER_KANJI, false);
             Ok(Some(format!("{}{}", prefix, base.text)))
         }

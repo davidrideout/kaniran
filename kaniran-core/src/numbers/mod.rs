@@ -7,5 +7,6 @@
 pub mod kani_num_class;
 pub mod kana_form;
 pub mod kanji_form;
+pub mod kani_number_reading;
 pub mod constants;
 pub mod helpers;

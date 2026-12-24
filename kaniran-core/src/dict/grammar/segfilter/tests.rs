@@ -3242,6 +3242,60 @@ mod segfilter_dashi {
         assert_eq!(result[0].0.as_ref().unwrap().segments.len(), 1);
         assert!(result[0].0.as_ref().unwrap().segments[0].seq_set.is_empty());
     }
+
+    /// A だ-family left segment with the given display text, and a right
+    /// list holding する (1157170) and 利する in kana (2062590), as in
+    /// 敏感肌だったりすると.
+    fn da_text_left_suru_right(left_text: &str) -> (Arc<KaniLiteSegmentList>, Arc<KaniLiteSegmentList>) {
+        let mut left = seg(0, 4, Some(info_with_seq_set(vec![2089020])));
+        left.text = Some(left_text.to_owned());
+        let l = lite_sl(0, 4, vec![left]);
+        let r = lite_sl(
+            4,
+            6,
+            vec![
+                seg(4, 6, Some(info_with_seq_set(vec![1157170]))),
+                seg(4, 6, Some(info_with_seq_set(vec![2062590]))),
+            ],
+        );
+        (l, r)
+    }
+
+    #[test]
+    fn da_j_l_tari_form_r_suru() {
+        // Not in ichiran: the たり form of だ (だったり) takes する.
+        let (l, r) = da_text_left_suru_right("だったり");
+        let result = super::resolved(segfilter_dashi, Some(&l), &r);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].1.segments.len(), 2);
+
+        // ではなかったり also takes する
+        let (l, r) = da_text_left_suru_right("ではなかったり");
+        let result = super::resolved(segfilter_dashi, Some(&l), &r);
+        assert_eq!(result[0].1.segments.len(), 2);
+    }
+
+    #[test]
+    fn da_k_l_other_da_forms_r_suru() {
+        // Other forms of だ still drop する on the right.
+        for left_text in ["だった", "だ", "だろう"] {
+            let (l, r) = da_text_left_suru_right(left_text);
+            let result = super::resolved(segfilter_dashi, Some(&l), &r);
+            assert_eq!(result.len(), 1, "{left_text}");
+            assert_eq!(result[0].1.segments.len(), 1, "{left_text}");
+            assert_eq!(result[0].1.segments[0].seq_set, vec![2062590], "{left_text}");
+        }
+    }
+
+    #[test]
+    fn da_l_l_tari_form_r_suru_match_ichiran() {
+        // Under the match_ichiran setting だったり drops する, as in ichiran.
+        let (l, r) = da_text_left_suru_right("だったり");
+        let result = super::resolved(segfilter_dashi, Some(&l), &super::under_match_ichiran(&r));
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].1.segments.len(), 1);
+        assert_eq!(result[0].1.segments[0].seq_set, vec![2062590]);
+    }
 }
 
 mod segfilter_dekiru {
@@ -4547,6 +4601,62 @@ mod kani_rules {
             let left = list(0, 2, &[NEKOMIMI], None);
             let right = list(2, 4, &[noun("もの", 1502390)], None);
             assert!(kani_segfilter_mono_no(Some(&left), &right).is_none());
+        }
+    }
+
+    mod mo_nodesu {
+        use super::*;
+
+        const PARTICLE_MO: Candidate = word("も", 2028940);
+        const NODESU: Candidate = word("のです", 2087820);
+        const SEIZOU_SARETA: Candidate = word("製造された", 1392950);
+
+        #[test]
+        fn nodesu_right_after_particle_mo_is_dropped() {
+            // 製造された + も + のです
+            let left = list(5, 6, &[PARTICLE_MO], None);
+            let right = list(6, 9, &[NODESU, OTHER], None);
+            let splits = kani_segfilter_mo_nodesu(Some(&left), &right);
+            assert_eq!(right_seqs(&splits), vec![vec![OTHER.seq]]);
+        }
+
+        /// The left side is tied between も and another word: のです stays
+        /// only with the other word.
+        #[test]
+        fn nodesu_is_paired_with_the_left_words_that_allow_it() {
+            let left = list(5, 6, &[PARTICLE_MO, OTHER], None);
+            let right = list(6, 9, &[NODESU, OTHER], None);
+            let splits = kani_segfilter_mo_nodesu(Some(&left), &right);
+            assert_eq!(left_seqs(&splits), vec![vec![OTHER.seq], vec![PARTICLE_MO.seq, OTHER.seq]]);
+            assert_eq!(right_seqs(&splits), vec![vec![NODESU.seq], vec![OTHER.seq]]);
+        }
+
+        #[test]
+        fn nodesu_after_other_words_nothing_or_a_gap_is_kept() {
+            let left = list(0, 5, &[SEIZOU_SARETA], None);
+            let right = list(5, 8, &[NODESU], None);
+            assert!(kani_segfilter_mo_nodesu(Some(&left), &right).is_none());
+            let right = list(0, 3, &[NODESU], None);
+            assert!(kani_segfilter_mo_nodesu(None, &right).is_none());
+            let left = list(4, 5, &[PARTICLE_MO], None);
+            let right = list(6, 9, &[NODESU], None);
+            assert!(kani_segfilter_mo_nodesu(Some(&left), &right).is_none());
+        }
+
+        #[test]
+        fn other_words_after_particle_mo_are_kept() {
+            // 何年 + も + のち
+            let left = list(2, 3, &[PARTICLE_MO], None);
+            let right = list(3, 5, &[noun("のち", 1257870)], None);
+            assert!(kani_segfilter_mo_nodesu(Some(&left), &right).is_none());
+        }
+
+        /// Under the match_ichiran setting the rule passes every pair.
+        #[test]
+        fn mo_nodesu_rule_is_off_under_match_ichiran() {
+            let left = list(5, 6, &[PARTICLE_MO], None);
+            let right = under_match_ichiran(&list(6, 9, &[NODESU, OTHER], None));
+            assert!(kani_segfilter_mo_nodesu(Some(&left), &right).is_none());
         }
     }
 

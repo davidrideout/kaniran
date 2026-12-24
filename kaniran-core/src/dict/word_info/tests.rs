@@ -1407,7 +1407,8 @@ mod simple_segment {
         ("半端なかった", &["半端なかった"]),
         ("一人ですね", &["一人", "です", "ね"]),
         ("行事がある", &["行事", "が", "ある"]),
-        ("当てられたものになる", &["当てられた", "ものになる"]),
+        ("当てられたものになる", &["当てられた", "もの", "に", "なる"]),
+        ("戻りたいかと言われる", &["戻りたい", "か", "と", "言われる"]),
         ("獲得しうる", &["獲得しうる"]),
         ("ことができず", &["ことができず"]),
         (
@@ -2361,8 +2362,12 @@ mod simple_segment {
 
     /// Cases of [`SEGMENTATION_CASES`] whose expectation differs from
     /// ichiran's, with ichiran's expectation.
-    const ICHIRAN_SEGMENTATION_CASES: &[(&str, &[&str])] =
-        &[("アレハレ", &["アレ", GAP]), ("いけないわー", &["いけない", "わ", GAP])];
+    const ICHIRAN_SEGMENTATION_CASES: &[(&str, &[&str])] = &[
+        ("アレハレ", &["アレ", GAP]),
+        ("いけないわー", &["いけない", "わ", GAP]),
+        ("当てられたものになる", &["当てられた", "ものになる"]),
+        ("戻りたいかと言われる", &["戻りたい", "かと", "言われる"]),
+    ];
 
     /// Runs `cases` under `ctx`, an entry of `overrides` replacing the case
     /// with the same input, and reports every case that differs.
@@ -2434,12 +2439,7 @@ mod simple_segment {
     fn segmentation_test_failures_kato_todo() {
         let ctx = ctx_from_env();
         let cases: &[(&str, &[&str])] = &[
-            // か (question) + と (quotative) before 言われる — now merges to かと.
-            (
-                "戻りたいかと言われる",
-                &["戻りたい", "か", "と", "言われる"],
-            ),
-            // Same quotative-と split at the tail — now merges to かと.
+            // か (question) + と (quotative) at the tail — now merges to かと.
             ("要素はないかと", &["要素", "は", "ない", "か", "と"]),
             // のか + と (quotative) before 思う — now merges the と into かと.
             (

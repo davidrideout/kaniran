@@ -5,11 +5,11 @@ use super::methods::RomanizationMethod;
 use super::rules::{
     process_iteration_characters, process_modifiers, r_apply, r_base, r_simplify, r_special,
 };
-use crate::characters::char_class::{basic_split, SegmentKind};
+use crate::characters::char_class::SegmentKind;
 use crate::characters::helpers::char_class_hash;
 use crate::characters::kana::{normalize, NormalizationContext};
 use std::borrow::Cow;
-use crate::characters::kani_stretch_marks::kani_join_stretch_marks;
+use crate::characters::kani_number_tokens::{kani_prepare_text, kani_split_text};
 use crate::conn::kani_context::KaniranContext;
 use crate::dict::word_info::dict_segment;
 use crate::dict::word_info_str::map_word_info_kana;
@@ -244,16 +244,17 @@ pub fn romanize(
         KaniRomanizeMethod::Kana => NormalizationContext::Kana,
         KaniRomanizeMethod::Method(_) => NormalizationContext::Default,
     };
-    // Not in ichiran: ～ between two kana is ー (た～んと), not punctuation.
+    // Not in ichiran: ～ between two kana is ー (た～んと), not punctuation,
+    // and a full-width thousands comma or decimal point stays in its number.
     let input = if ctx.kani_match_ichiran {
         Cow::Borrowed(input)
     } else {
-        kani_join_stretch_marks(input)
+        kani_prepare_text(input)
     };
     let input = normalize(&input, context);
     let mut definitions: Vec<(String, String)> = Vec::new();
     let mut parts: Vec<String> = Vec::new();
-    for (split_type, split_text) in basic_split(&input) {
+    for (split_type, split_text) in kani_split_text(ctx.kani_match_ichiran, &input) {
         if split_type == SegmentKind::Word {
             for word in simple_segment(ctx, &split_text, None)? {
                 let rom = romanize_word_info(&word, method);
@@ -293,15 +294,16 @@ pub fn romanize_star_<P>(
         KaniRomanizeMethod::Kana => NormalizationContext::Kana,
         KaniRomanizeMethod::Method(_) => NormalizationContext::Default,
     };
-    // Not in ichiran: ～ between two kana is ー (た～んと), not punctuation.
+    // Not in ichiran: ～ between two kana is ー (た～んと), not punctuation,
+    // and a full-width thousands comma or decimal point stays in its number.
     let input = if ctx.kani_match_ichiran {
         Cow::Borrowed(input)
     } else {
-        kani_join_stretch_marks(input)
+        kani_prepare_text(input)
     };
     let input = normalize(&input, context);
     let mut result: Vec<RomanizeStarSegment<P>> = Vec::new();
-    for (split_type, split_text) in basic_split(&input) {
+    for (split_type, split_text) in kani_split_text(ctx.kani_match_ichiran, &input) {
         if split_type == SegmentKind::Word {
             let mut alternatives = Vec::new();
             for (word_list, score) in dict_segment(ctx, &split_text, limit)? {

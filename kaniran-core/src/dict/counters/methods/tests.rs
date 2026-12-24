@@ -56,6 +56,7 @@ fn counter(common_slot: Common, source: Option<CounterSource>) -> Counter {
         common: common_slot,
         allowed: Vec::new(),
         foreign: false,
+        kani_number: None,
     })
 }
 
@@ -208,6 +209,7 @@ fn nokanji_counter_with_source(source: Option<CounterSource>) -> Counter {
         common: Common::Inherit,
         allowed: Vec::new(),
         foreign: false,
+        kani_number: None,
     })
 }
 
@@ -293,6 +295,7 @@ fn seq_counter_with_source(source: Option<CounterSource>) -> Counter {
         common: Common::Inherit,
         allowed: Vec::new(),
         foreign: false,
+        kani_number: None,
     })
 }
 
@@ -450,6 +453,7 @@ fn source_counter_with_source(source: Option<CounterSource>) -> Counter {
         common: Common::Inherit,
         allowed: Vec::new(),
         foreign: false,
+        kani_number: None,
     })
 }
 
@@ -525,6 +529,7 @@ fn value_string_base(number: u128, ordinalp: bool, descs: Vec<&str>) -> CounterT
         common: Common::Inherit,
         allowed: Vec::new(),
         foreign: false,
+        kani_number: None,
     }
 }
 
@@ -593,6 +598,7 @@ fn verify_base(number: u128, allowed: Vec<i32>) -> CounterText {
         common: Common::Inherit,
         allowed,
         foreign: false,
+        kani_number: None,
     }
 }
 

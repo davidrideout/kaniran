@@ -7,6 +7,7 @@ use crate::dict::accessors::{
 };
 use crate::dict::counters::methods::{seq, value_string};
 use crate::dict::dao::{KanaText, KanjiText, WordConjugations};
+use crate::dict::kani_counter_after_number::kani_order_readings_after_counter;
 use crate::dict::kani_explanatory_n::kani_explanatory_n;
 use crate::dict::kani_word::KaniWordDispatchEnum;
 use crate::dict::path::{
@@ -588,6 +589,11 @@ pub fn fill_segment_path(
     // dict.lisp:1404-1406 (finally — trailing gap if idx < length)
     if idx < str_char_len {
         result.push(make_substr_gap(str, idx, str_char_len));
+    }
+
+    // Not in ichiran: 中 after 1日 is じゅう; off under the match_ichiran setting.
+    if !ctx.kani_match_ichiran {
+        kani_order_readings_after_counter(&mut result);
     }
 
     // dict.lisp:1407 (return (process-word-info (nreverse result)))

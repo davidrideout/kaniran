@@ -1,4 +1,5 @@
 use crate::dict::grammar::penalty::{synergy_no_toori, synergy_oki};
+use crate::dict::kani_kanji_affixes::{kani_synergy_kanji_prefix_noun, kani_synergy_noun_kanji_suffix};
 use crate::dict::kani_lite_segment::{
     KaniLiteSegment, KPCL_C, KPCL_K, KPCL_L, KPCL_P, POS_ADJ_NA, POS_ADJ_NO, POS_ADV_TO, POS_N,
     POS_NOUN,
@@ -55,6 +56,10 @@ pub static SYNERGY_LIST: &[SynergyFn] = &[
     synergy_no_da,
     synergy_noun_da,
     synergy_noun_particle,
+    kani_synergy_noun_kanji_suffix, // not in ichiran
+    kani_synergy_kanji_prefix_noun, // not in ichiran
+    kani_synergy_verb_naka,         // not in ichiran
+    kani_synergy_ni_hairi,          // not in ichiran
 ];
 
 /// Port of `ichiran/dict:make-segment-list-from` (`dict-grammar.lisp:718`).
@@ -576,6 +581,57 @@ pub fn synergy_shika_negative(
             description: Some("shika+neg"),
             connector: " ",
             score: 50,
+        },
+    )
+}
+
+/// Not in ichiran. Bonus 80 for 入り as the stem of 入る (はいる, 10124014)
+/// after the particle に: 近代に入り. 気に入り and お気に入り are words of their
+/// own. Off under the `match_ichiran` setting.
+pub fn kani_synergy_ni_hairi(
+    l: &KaniLiteSegmentList,
+    r: &KaniLiteSegmentList,
+) -> Vec<(Arc<KaniLiteSegmentList>, Synergy, Arc<KaniLiteSegmentList>)> {
+    if l.kani_match_ichiran {
+        return vec![];
+    }
+    def_generic_synergy_body(
+        l,
+        r,
+        filter_in_seq_set(&[2028990]),
+        filter_in_seq_set(&[10124014]),
+        &DefGenericSynergyOpts {
+            description: Some("ni+hairi"),
+            connector: " ",
+            score: 80,
+        },
+    )
+}
+
+/// Not in ichiran. Bonus 30 for 中 as なか (1423310) after a verb in its
+/// plain present or past form, "amid": ボイコットする中で, 悪化する中. The word
+/// before ends in る, う, く, す, つ, ぬ, ぶ, む, ぐ, た or だ and is not a
+/// noun, unless it is a noun + する. Off under the `match_ichiran` setting.
+pub fn kani_synergy_verb_naka(
+    l: &KaniLiteSegmentList,
+    r: &KaniLiteSegmentList,
+) -> Vec<(Arc<KaniLiteSegmentList>, Synergy, Arc<KaniLiteSegmentList>)> {
+    if l.kani_match_ichiran {
+        return vec![];
+    }
+    let naka = filter_in_seq_set(&[1423310]);
+    def_generic_synergy_body(
+        l,
+        r,
+        |segment| {
+            (!filter_is_noun(segment) || segment.compound_end_text.is_some())
+                && segment.text.ends_with(['る', 'う', 'く', 'す', 'つ', 'ぬ', 'ぶ', 'む', 'ぐ', 'た', 'だ'])
+        },
+        |segment| &*segment.text == "中" && naka(segment),
+        &DefGenericSynergyOpts {
+            description: Some("verb+naka"),
+            connector: " ",
+            score: 30,
         },
     )
 }

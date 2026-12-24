@@ -7,6 +7,7 @@ use crate::dict::readings::{find_word, FindWordRows};
 use crate::dict::split::segsplit::KANA_HINT_SPACE;
 use crate::numbers::constants::{DIGIT_KANJI_DEFAULT, POWER_KANJI};
 use crate::numbers::kana_form::{number_to_kana, NumberToKanaOutput};
+use crate::numbers::kani_number_reading::{kani_decimal_kana, kani_digitwise_kana, KaniNumberForm};
 use crate::numbers::kanji_form::number_to_kanji;
 
 /// Port of `ichiran/dict:proxy-text` (`dict.lisp:550`).
@@ -138,13 +139,23 @@ impl NumberText {
     /// `(number-to-kana (number-value obj) :separator *kana-hint-space*)`.
     /// Always specializes; no call-next-method path.
     pub fn get_kana(&self) -> String {
-        match number_to_kana(self.0.number, Some(KANA_HINT_SPACE), |x| {
+        let whole = match number_to_kana(self.0.number, Some(KANA_HINT_SPACE), |x| {
             number_to_kanji(x, DIGIT_KANJI_DEFAULT, POWER_KANJI, false)
         }) {
             NumberToKanaOutput::Joined(s) => s,
             NumberToKanaOutput::Groups(_) => {
                 unreachable!("number-to-kana with Some(separator) always returns Joined")
             }
+        };
+        // Not in ichiran: decimals, a leading zero, 0 as ぜろ, times and dates.
+        match &self.0.kani_number {
+            Some(KaniNumberForm::Decimal { decimals, power }) => {
+                kani_decimal_kana(self.0.number, &whole, decimals, *power)
+            }
+            Some(KaniNumberForm::Digitwise) => kani_digitwise_kana(&self.0.number_text),
+            Some(KaniNumberForm::Spoken(reading)) => reading.clone(),
+            Some(KaniNumberForm::Whole) if self.0.number == 0 => "ぜろ".to_string(),
+            _ => whole,
         }
     }
 }

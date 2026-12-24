@@ -1321,6 +1321,8 @@ fn parse_captured_counter(value: &Value, class: &str) -> Result<Counter, String>
         common,
         allowed: require_i32_list(value, "allowed")?,
         foreign: require_bool(value, "foreign")?,
+        // ichiran fixtures: the number is read as ichiran reads it
+        kani_number: None,
     };
     Ok(match class {
         "COUNTER-TEXT" => Counter::Base(base),

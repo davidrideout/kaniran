@@ -1038,3 +1038,1072 @@ fn stretched_words_are_cut_as_ichiran_cuts_them_under_match_ichiran() {
     assert_eq!(texts("これ持ってますー！"), ["これ", "持ってます", "ー"]);
     assert_eq!(texts("私がRDを始めてから、ず〜っと見ています。")[5..7], ["ず", "っと"]);
 }
+
+/// A kanji suffix right after a noun takes its suffix reading: 帰国後
+/// is 後 (ご), 終了時 is 時 (じ).
+#[test]
+fn kanji_suffix_after_a_noun_takes_the_suffix_reading() {
+    // ichiran: 後 (あと, 1269320)
+    let path = best_path_text_and_seq(
+        "帰国後に日本人として初の物理学教授になった後に東京帝国大学(東京大学の前身)に登用された。",
+    );
+    assert!(has_run(&path, &[("帰国", 1221330), ("後", 2147630)]), "{path:?}");
+
+    // ichiran: 時 (とき, 1315840)
+    let path = best_path_text_and_seq("Kile の終了時に記号のリストをクリアする(C)");
+    assert!(has_run(&path, &[("終了", 1333040), ("時", 2020680)]), "{path:?}");
+
+    // ichiran: 者 (もの, 1322990)
+    let path = best_path_text_and_seq(
+        "石油は天の恵みであるだけでなく災いのもとでもある、とその生態学者は私たちに警告した。",
+    );
+    assert!(has_run(&path, &[("生態学", 1379290), ("者", 2153760)]), "{path:?}");
+
+    // ichiran: 力 (ちから, 1554820)
+    let path = best_path_text_and_seq(
+        "フィット感や柔らかさは良いですが、サポート力は、あまり強くありません。",
+    );
+    assert!(has_run(&path, &[("サポート", 1057630), ("力", 1554840)]), "{path:?}");
+
+    // ichiran: 外 (そと, 1203250)
+    let path = best_path_text_and_seq(
+        "営業日・営業時間外のメールの返信は翌営業日以降に順次対応させていただきます。",
+    );
+    assert!(has_run(&path, &[("営業時間", 1173450), ("外", 2227930)]), "{path:?}");
+}
+
+/// After a verb or の the same kanji keep their noun reading.
+#[test]
+fn kanji_after_a_verb_or_no_keeps_the_noun_reading() {
+    let path = best_path_text_and_seq(
+        "帰国後に日本人として初の物理学教授になった後に東京帝国大学(東京大学の前身)に登用された。",
+    );
+    let after_natta = path
+        .iter()
+        .position(|(text, _seq)| text == "なった")
+        .map(|index| path[index + 1].clone());
+    // 後 (あと, 1269320)
+    assert_eq!(after_natta, Some(("後".to_string(), Some(1269320))), "{path:?}");
+
+    // 仕事の後 keeps 後 (あと) as well
+    let path = best_path_text_and_seq("普段、仕事の後は疲れて何もする気がしない。");
+    assert!(has_run(&path, &[("の", 1469800), ("後", 1269320)]), "{path:?}");
+}
+
+/// 山 (さん), 島 (とう) and 波 (は) are suffixes after katakana only; after
+/// kanji, where names have them, they stay やま, しま and なみ.
+#[test]
+fn san_tou_and_ha_are_suffixes_after_katakana_only() {
+    for (sentence, before, kanji, seq) in [
+        // ichiran: しま (1446760), なみ (1470970), やま (1302680) in every case
+        ("同年6月にバリ島で結婚式を挙げ、招待客に祝福された。", "バリ", "島", 2085760),
+        (
+            "それはプラズマ中の荷電粒子のドリフトと密接に結びついているので、ドリフト波( drift wave )と呼ばれる。",
+            "ドリフト",
+            "波",
+            2844141,
+        ),
+        (
+            "さらに南のグレン・ハイウェイ22km地点にあるキング山州立レクリエーション・サイトにもキャンプ場があります。",
+            "キング",
+            "山",
+            2085690,
+        ),
+        ("石垣島の南東百六十海里の沖に低気圧が発生して北西に進みつゝあると云ふのであった。", "石垣", "島", 1446760),
+        ("1973年には立風書房で『池波正太郎自選傑作集』全5巻を刊行。", "池", "波", 1470970),
+        ("なほ見たし花に明け行く神の顔(葛城山)", "葛城", "山", 1302680),
+    ] {
+        let path = best_path_text_and_seq(sentence);
+        let after = path.windows(2).find(|pair| pair[0].0 == before && pair[1].0 == kanji).map(|pair| pair[1].1);
+        assert_eq!(after, Some(Some(seq)), "{before}{kanji}: {path:?}");
+    }
+}
+
+/// Under the match_ichiran setting 帰国後 keeps ichiran's 後 (あと).
+#[test]
+fn kanji_suffix_after_a_noun_keeps_ichiran_s_reading_under_match_ichiran() {
+    let ctx = crate::test_support::shared_match_ichiran_ctx();
+    let path: Vec<(String, Option<i64>)> = best_path_words_with(
+        &ctx,
+        "帰国後に日本人として初の物理学教授になった後に東京帝国大学(東京大学の前身)に登用された。",
+    )
+    .iter()
+    .map(|word| (word["text"].as_str().unwrap_or_default().to_owned(), word["seq"].as_i64()))
+    .collect();
+    assert!(has_run(&path, &[("帰国", 1221330), ("後", 1269320)]), "{path:?}");
+}
+
+/// The bonus needs a plain noun before the kanji; after a conjugated
+/// verb or a noun + する form the kanji keeps its noun reading.
+#[test]
+fn kanji_suffix_bonus_skips_conjugated_words() {
+    let path = best_path_text_and_seq("起訴された後は、当該事件との関係においては被告人と呼ばれる。");
+    let after_kiso = path
+        .iter()
+        .position(|(text, _seq)| text == "起訴された")
+        .map(|index| path[index + 1].clone());
+    // 後 (あと, 1269320)
+    assert_eq!(after_kiso, Some(("後".to_string(), Some(1269320))), "{path:?}");
+
+    let path = best_path_text_and_seq(
+        "今までなんとく知っていたけど来たことなかったシリ〜ズ、クタの丼呑(どんどん)ですが、そーいえばこの前バリベーカリーでお茶した時にディスカウントチケットをもらったんでした。",
+    );
+    let after_ocha = path
+        .iter()
+        .position(|(text, _seq)| text == "お茶した")
+        .map(|index| path[index + 1].clone());
+    // 時 (とき, 1315840)
+    assert_eq!(after_ocha, Some(("時".to_string(), Some(1315840))), "{path:?}");
+}
+
+/// No bonus when the noun and the kanji are one dictionary word
+/// together; the word stays whole.
+#[test]
+fn kanji_suffix_bonus_keeps_a_word_that_holds_the_kanji() {
+    let path = best_path_text_and_seq(
+        "ローレンス・ライトの調査によれば、アルカーイダは1988年8月11日に、ビン・ラーディン、アッザーム、およびジハード団の幹部数名による合意によって結成され",
+    );
+    assert!(has_run(&path, &[("幹部", 1212170), ("数名", 1373290)]), "{path:?}");
+
+    let path = best_path_text_and_seq(
+        "局長近藤勇、副長土方歳三、一番隊組長沖田総司ら新選組の代表者が天然理心流試衛館の剣客であった",
+    );
+    assert!(has_run(&path, &[("副長", 2013950)]), "{path:?}");
+
+    let path = best_path_text_and_seq(
+        "特にアクティブサスペンションはニューウェイの作りだすマシンの空力的に神経質な部分を補っていたため",
+    );
+    assert!(has_run(&path, &[("空力", 2832446), ("的", 1437260)]), "{path:?}");
+}
+
+/// Suffix entries with no common mark (物 ぶつ, 港 こう) stay
+/// candidates past the cut of low-scoring words for the same text, so the
+/// bonus can pick them after a noun; after a verb 港 stays みなと.
+#[test]
+fn kanji_suffix_entries_without_a_common_mark_are_offered() {
+    let path = best_path_text_and_seq(
+        "タンディッシュでは、溶鋼中の有害な非金属介在物を浮かび上がらせて除去する。",
+    );
+    // ichiran: 物 (もの, 1502390)
+    assert!(has_run(&path, &[("介在", 1198080), ("物", 2095920)]), "{path:?}");
+
+    let path = best_path_text_and_seq(
+        "オフショア・レースはスタート港から出港し、ゴールに指定された港までの所要時間を競うレースで、10人上が乗る大型艇が主流。",
+    );
+    // ichiran: 港 (みなと, 1279990)
+    assert!(has_run(&path, &[("スタート", 1069370), ("港", 2085750)]), "{path:?}");
+    let after_shitei = path
+        .iter()
+        .position(|(text, _seq)| text == "指定された")
+        .map(|index| path[index + 1].clone());
+    assert_eq!(after_shitei, Some(("港".to_string(), Some(1279990))), "{path:?}");
+}
+
+/// 人 じん after a noun; a word ending in 人 stays whole.
+#[test]
+fn kanji_suffix_jin_after_a_noun() {
+    let path = best_path_text_and_seq(
+        "当事者であるパレスチナ人は「合意内容はイスラエルの主張寄りであり、パレスチナ人のためのものではなく、エジプトとイスラエルのための合意である」と合意に反対した。",
+    );
+    // ichiran: 人 (ひと, 1580640)
+    assert!(has_run(&path, &[("パレスチナ", 1102940), ("人", 1366410)]), "{path:?}");
+
+    let path = best_path_text_and_seq("狩人は犬を放ち、それについていくようにと空海に告げた。");
+    assert!(has_run(&path, &[("狩人", 1328750), ("は", 2028920)]), "{path:?}");
+}
+
+/// No bonus when the noun is a word of two or more characters
+/// followed by the start of a word that ends with the kanji: 日本 + 国内
+/// stays, not 日本国 + 内.
+#[test]
+fn kanji_suffix_bonus_leaves_a_word_across_the_boundary() {
+    let path = best_path_text_and_seq(
+        "なお、北朝鮮による人工衛星の打ち上げは、国際社会から事実上の弾道ミサイル発射実験と見なされており、国際連合安全保障理事会決議1718と1874と2087でも禁止されているため、特に日本国内においては、人工衛星打ち上げであってもロケットではなくミサイルと報道されている。",
+    );
+    assert!(has_text_run(&path, &["日本", "国内", "において"]), "{path:?}");
+
+    let path = best_path_text_and_seq(
+        "銚子市長の岡野俊昭氏は、「『桃太郎電鉄』ラッピング電車で銚子電鉄を全国にPRできることに感謝しています。",
+    );
+    assert!(has_text_run(&path, &["銚子", "市長", "の"]), "{path:?}");
+
+    let path = best_path_text_and_seq(
+        "2018年6月に探査目標であるリュウグウに到着、2018年9〜10月に探査機器を表面に下ろしたほか、2019年2月には第1回タッチダウン、2019年7月には第2回のタッチダウンを実施、サンプル採取を試みた。",
+    );
+    assert!(has_text_run(&path, &["探査", "機器", "を"]), "{path:?}");
+
+    let path = best_path_text_and_seq("- 開始日時：9月19日午前0時");
+    assert!(has_text_run(&path, &["開始", "日時"]), "{path:?}");
+}
+
+/// The particle も is not cut off a following の-word or って:
+/// 引き締める + もの + です, 過半数 + を + もって; も before a word that
+/// does not start with の stays.
+#[test]
+fn particle_mo_is_not_cut_off_mono_or_motte() {
+    let path = best_path_text_and_seq(
+        "これは、マシンによってインナーマッスルを強制的に運動させることで緩みを引き締めるものです。",
+    );
+    // ichiran: 引き締める / も / のです
+    assert!(!has_text_run(&path, &["も", "のです"]), "{path:?}");
+    assert!(path.iter().any(|(text, _seq)| text.starts_with("もの")), "{path:?}");
+
+    let path = best_path_text_and_seq("大統領は投票の過半数をもって選ばれる。");
+    // ichiran: を / も / って
+    assert!(!has_text_run(&path, &["も", "って"]), "{path:?}");
+
+    let path = best_path_text_and_seq("旦那の給料も多いほうではないのに、もっと計画性をもってほしかった私。");
+    assert!(has_text_run(&path, &["給料", "も", "多い"]), "{path:?}");
+}
+
+/// X側から is 側 (がわ) + から after a noun, not the expression
+/// 側から (そばから).
+#[test]
+fn side_after_a_noun_is_gawa() {
+    let path = best_path_text_and_seq(
+        "非決定性は、解が唯一とは限らない場合、処理系側から見てひとつの解に決定できない場合、外部からの選択の余地を与える。",
+    );
+    // ichiran: 側から (そばから, 2128130)
+    assert!(has_run(&path, &[("側", 1581310), ("から", 1002980)]), "{path:?}");
+}
+
+/// No suffix bonus after a hiragana-only noun (まま + 人 stays ひと)
+/// or for 人 (じん) after a numeral (数百人, 数万人); 星 is not in the list
+/// (5つ星 stays ほし).
+#[test]
+fn kanji_suffix_bonus_skips_hiragana_nouns_numerals_and_hoshi() {
+    let path = best_path_text_and_seq("ことばは神であられるまま人となられ、私たちの間に住まわれました。");
+    assert!(has_run(&path, &[("まま", 1585410), ("人", 1580640)]), "{path:?}");
+
+    // with the bonus: 数万 + 人 (じん)
+    let path = best_path_text_and_seq("少なくとも数百人が死亡、数万人が家を失い住む場所をうしなっている。");
+    assert!(has_run(&path, &[("数", 1580825), ("万人", 1584500)]), "{path:?}");
+
+    let path = best_path_text_and_seq("5つ星ホテルに泊まるつもりなんだ。");
+    assert!(has_run(&path, &[("星", 1376310), ("ホテル", 1122650)]), "{path:?}");
+}
+
+/// A one-kanji prefix before a noun of two or more characters takes
+/// its prefix reading: 高エネルギー 高 (こう), 要注目 要 (よう), 小部隊 小
+/// (しょう); 高橋 (a one-kanji second part) keeps 高 (たか).
+#[test]
+fn kanji_prefix_before_a_noun_takes_the_prefix_reading() {
+    let path = best_path_text_and_seq(
+        "しかし、アスタチン211は細胞殺傷性の高エネルギーのα線を放出するため、癌の治療という用途に期待されている。",
+    );
+    // ichiran: 高 (たか, 1633260)
+    assert!(has_run(&path, &[("高", 2183260), ("エネルギー", 1029430)]), "{path:?}");
+
+    let path = best_path_text_and_seq(
+        "どちらのジョッキーにしても夏季の小倉競馬では要注目のジョッキーです。",
+    );
+    // ichiran: 要 (かなめ, 1609600)
+    assert!(has_run(&path, &[("要", 2188720), ("注目", 1426670)]), "{path:?}");
+
+    let path = best_path_text_and_seq(
+        "射場決定から発射までの所要時間は、4 - 6時間程度で、機動性の高い小部隊で、一度も敵空軍に捕捉されたことはなかった。",
+    );
+    assert!(has_run(&path, &[("小", 2083540), ("部隊", 1499430)]), "{path:?}");
+
+    let path = best_path_text_and_seq(
+        "(高橋太郎・鈴木泰・工藤真由美らは「対象語」と同じ文の成分を、主語・述語が表す事柄の組み立てを明示するために、その成り立ちに参加する物を補うという文中における機能の観点から、「補語」と呼んでいる。",
+    );
+    assert!(has_run(&path, &[("高", 1633260), ("橋", 1237410)]), "{path:?}");
+}
+
+/// No 物 (ぶつ) bonus after a katakana word: スポーツ物 and セレブ物
+/// (genres) keep もの; 介在物 after a kanji noun still takes ぶつ.
+#[test]
+fn kanji_suffix_butsu_skips_katakana_genre_words() {
+    let path = best_path_text_and_seq(
+        "一方、百合要素のあるスポーツ物では1997年のアニメに「バトルアスリーテス大運動会」が存在していたが、少女漫画でも2004年に『ちゃお』でギャグ物の『スパーク!",
+    );
+    assert!(has_run(&path, &[("スポーツ", 1073210), ("物", 1502390)]), "{path:?}");
+
+    let path = best_path_text_and_seq(
+        "少女漫画では1970年代後半より外国を舞台とした作品が減少していき、代わりにセレブ物の『有閑倶楽部』が登場して人気となった。",
+    );
+    assert!(has_run(&path, &[("セレブ", 2080790), ("物", 1502390), ("の", 1469800)]), "{path:?}");
+
+    let path = best_path_text_and_seq("ゴム状あるいはセラミックス状の介在物が生じる。");
+    assert!(has_run(&path, &[("介在", 1198080), ("物", 2095920)]), "{path:?}");
+}
+
+/// Hiragana words that lost to two shorter kana words by a few points
+/// get a bonus: もと, ないし (after a character that is not hiragana), よい,
+/// わが, とおり. ないし after hiragana stays ない + し (少なくないし,
+/// よくないし).
+#[test]
+fn kana_word_bonus_keeps_whole_hiragana_words() {
+    // ichiran: も + と
+    let path = best_path_text_and_seq("もとの場所に戻して下さい。");
+    assert!(has_text_run(&path, &["もと", "の", "場所"]), "{path:?}");
+
+    // ichiran: ない + し
+    let path = best_path_text_and_seq(
+        "金銭証書などで間違いを防ぐため「漆」ないし「柒」を用いることがある。",
+    );
+    assert!(has_text_run(&path, &["漆", "ないし", "柒"]), "{path:?}");
+
+    // ichiran: よ + いか
+    let path = best_path_text_and_seq("彼は何を答えてよいか考えた。");
+    assert!(has_text_run(&path, &["答えて", "よい", "か"]), "{path:?}");
+
+    let path = best_path_text_and_seq("またわが許から慈愛と清純な心を授けた。");
+    assert!(has_run(&path, &[("わが", 1606620)]), "{path:?}");
+
+    // ichiran: と + おり
+    let path = best_path_text_and_seq("お前は思ったとおりだ");
+    assert!(has_text_run(&path, &["思った", "とおり", "だ"]), "{path:?}");
+
+    let path = best_path_text_and_seq(
+        "博物館や美術館、無料のところが少なくないし、有料であってもたいしたことはない。",
+    );
+    assert!(!has_text_run(&path, &["ないし"]), "{path:?}");
+    let path = best_path_text_and_seq("それもよくないし");
+    assert!(has_run(&path, &[("よくない", 10124367), ("し", 2086640)]), "{path:?}");
+
+    // no もと bonus after か: かも + と
+    let path = best_path_text_and_seq("協力要請をするかもと言ったね");
+    assert!(has_run(&path, &[("かも", 2143350), ("と", 1008490)]), "{path:?}");
+    let path = best_path_text_and_seq(
+        "アフガン公共事業庁の監督のもと、ウズベキスタン国境の貨物駅Hayratanからマザーリシャリーフまでの鉄道建設が進み、2011年8月20 - 21日に開業した。",
+    );
+    assert!(has_run(&path, &[("の", 1469800), ("もと", 1260670)]), "{path:?}");
+}
+
+/// 中 after a verb in its plain form is なか ("amid"): ボイコットする中で,
+/// 遂行する中、 (ichiran: ちゅう). 授業中 stays one word.
+#[test]
+fn naka_after_a_plain_verb() {
+    let path = best_path_text_and_seq(
+        "1992年、ボスニア政府はセルビア人がボイコットする中で国民投票(英語版)を強行し、独立を決定した。",
+    );
+    // ichiran: 中 (ちゅう, 1620400)
+    assert!(has_run(&path, &[("中", 1423310), ("で", 2028980)]), "{path:?}");
+
+    let path = best_path_text_and_seq(
+        "他の部隊が順調に作戦を遂行する中、東岸への上陸を担当していた堀江支隊は兵員の揚陸に困難を極めていた。",
+    );
+    assert!(has_text_run(&path, &["遂行する", "中"]), "{path:?}");
+    assert!(has_run(&path, &[("中", 1423310)]), "{path:?}");
+
+    let path = best_path_text_and_seq("授業中、ふと時計を見るとあと5分で終了だった。");
+    assert!(has_run(&path, &[("授業中", 1885500)]), "{path:?}");
+}
+
+/// 土 is ど (Saturday) alone between punctuation, (土) and 土・日, and
+/// before a noun: 土休日 (ichiran: つち). 土地 stays one word.
+#[test]
+fn do_for_saturday_and_before_a_noun() {
+    let path = best_path_text_and_seq("土・日に働くという考え方は好きじゃない。");
+    // ichiran: 土 (つち, 1445270)
+    assert!(has_run(&path, &[("土", 2248580)]), "{path:?}");
+
+    let path = best_path_text_and_seq(
+        "いよいよ、第1回入学試験が、10/1(土)に近づいてまいりました！",
+    );
+    assert!(has_run(&path, &[("土", 2248580)]), "{path:?}");
+
+    let path = best_path_text_and_seq("土休日は9時頃から19時頃まですべて4両編成が組まれる。");
+    assert!(has_run(&path, &[("土", 2248580), ("休日", 1228040)]), "{path:?}");
+
+    let path = best_path_text_and_seq("その土地は川に向かって緩やかに傾斜している。");
+    assert!(has_run(&path, &[("土地", 1445470)]), "{path:?}");
+
+    // 土 (ど) as a prefix only before a day word: 土主体 is つち
+    let path = best_path_text_and_seq(
+        "「アメリカ型の土主体のダートコースに戻すべき」",
+    );
+    assert!(has_run(&path, &[("土", 1445270), ("主体", 1325840)]), "{path:?}");
+    let path = best_path_text_and_seq("土祝日のみ運行");
+    assert!(has_run(&path, &[("土", 2248580), ("祝日", 1337500)]), "{path:?}");
+}
+
+/// 末 after a word ending in 年, 月, 代, 週, 期 or 紀 is まつ, not the
+/// expression 末に (すえに): 古代末に, 同年末に. 熟考の末に keeps 末に and
+/// 幕末 stays one word. 種 after a noun is しゅ (海産種); 畑に種 stays たね.
+#[test]
+fn matsu_after_a_time_word_and_shu_after_a_noun() {
+    let path = best_path_text_and_seq("古代末にはアテネも衰退していく。");
+    // ichiran: 末に (すえに, 1525280)
+    assert!(has_run(&path, &[("古代", 1265760), ("末", 1525260)]), "{path:?}");
+
+    let path = best_path_text_and_seq("同年末にフィッカデンティが退任。");
+    assert!(has_run(&path, &[("同年", 1453220), ("末", 1525260), ("に", 2028990)]), "{path:?}");
+
+    let path = best_path_text_and_seq(
+        "しかし熟考の末にこの説に賛成する科学者は恐らく一人もないであろう。",
+    );
+    assert!(has_run(&path, &[("の", 1469800), ("末に", 1525280)]), "{path:?}");
+
+    let path = best_path_text_and_seq(
+        "幕末には嘉永6年(1853年)にアメリカ艦隊司令長官マシュー・ペリーが日本との通商を求めて来航し、翌嘉永7年1月には下田・函館両港が開港する。",
+    );
+    assert!(has_run(&path, &[("幕末", 1607460)]), "{path:?}");
+
+    let path = best_path_text_and_seq("ネズミギス科・サバヒー科は海産種である。");
+    // ichiran: 種 (たね, 1328820)
+    assert!(has_run(&path, &[("海産", 1773010), ("種", 1328810)]), "{path:?}");
+
+    let path = best_path_text_and_seq("農夫が畑に種を蒔いている。");
+    assert!(has_run(&path, &[("に", 2028990), ("種", 1328820)]), "{path:?}");
+}
+
+/// 入り after に is はいり (作業に入り; ichiran: the noun 入り いり);
+/// お気に入り stays one word. Kana 言う after は or と is not cut into はい
+/// / とい + the rest: とはいっても, 天使はいいました.
+#[test]
+fn hairi_after_ni_and_kana_iu_after_wa() {
+    let path = best_path_text_and_seq(
+        "翌週から監督は絵コンテ作業に入り、メインスタッフたちも本格的な制作準備に入った。",
+    );
+    // ichiran: 入り (いり, 1465410)
+    assert!(has_run(&path, &[("に", 2028990), ("入り", 10124014)]), "{path:?}");
+
+    let path = best_path_text_and_seq("太郎はお母さんのお気に入りだ。");
+    assert!(has_run(&path, &[("お気に入り", 1610620)]), "{path:?}");
+
+    // ichiran: と + はい + って + も
+    let path = best_path_text_and_seq("とはいってもちゃんと理由も有ります！");
+    assert!(has_text_run(&path, &["とは", "いっても", "ちゃんと"]), "{path:?}");
+
+    let path = best_path_text_and_seq("」と、天使はいいました。");
+    assert!(has_run(&path, &[("は", 2028920), ("いいました", 10114858)]), "{path:?}");
+}
+
+/// A multi-word entry whose meaning does not fit the text
+/// around it gives way to its pieces: すると inside a clause, とも before a
+/// verb of saying, になると before a verb of saying, となり before a new
+/// clause. Where the meaning fits they stay: すると starting a chunk, 2人とも,
+/// になると "when it comes to", のとなり.
+#[test]
+fn entry_context_suruto_tomo_ninaruto_tonari() {
+    // ichiran: 辞職 / を / すると / 言った
+    let path = best_path_text_and_seq("スミスが選ばれたら、彼は辞職をすると言った。");
+    assert!(has_run(&path, &[("を", 2029010), ("する", 1157170), ("と", 1008490)]), "{path:?}");
+    let path = best_path_text_and_seq("すると、その2人の人間関係ができます。");
+    assert!(has_run(&path, &[("すると", 1006280)]), "{path:?}");
+
+    // ichiran: 法 / とも / 呼ばれる
+    let path = best_path_text_and_seq(
+        "彼らの名前の文字からKKR法と呼ばれるが、計算手法の基礎にグリーン関数が用いられることからグリーン関数法とも呼ばれる。",
+    );
+    assert!(has_run(&path, &[("法", 1517150), ("と", 1008490), ("も", 2028940)]), "{path:?}");
+    let path = best_path_text_and_seq("彼の兄弟は2人とも知らない。");
+    assert!(has_text_run(&path, &["2人", "とも", "知らない"]), "{path:?}");
+
+    // ichiran: 時代 / になると / いわれた
+    let path = best_path_text_and_seq(
+        "引き続き年5%-7%の高い経済成長が見込まれ、21世紀は日本の時代になるといわれた(ジャパン・アズ・ナンバーワン)。",
+    );
+    assert!(has_run(&path, &[("時代", 1316300), ("に", 2028990), ("なる", 1375610)]), "{path:?}");
+    let path = best_path_text_and_seq("夏になると、ここは雨が多く降りやすいんです。");
+    assert!(has_run(&path, &[("夏", 1191320), ("になると", 2084000)]), "{path:?}");
+
+    // ichiran: 不可能 / となり (隣)
+    let path = best_path_text_and_seq(
+        "そのため、病状が悪化すると自力で立つことが不可能となり、最終的には死へ到る。",
+    );
+    assert!(has_run(&path, &[("不可能", 1491520), ("と", 1008490), ("なり", 2029070)]), "{path:?}");
+    let path = best_path_text_and_seq(
+        "場所は、名古屋駅からレジャックの交差点を左に折れてかに本家のとなりです。",
+    );
+    assert!(has_run(&path, &[("の", 1469800), ("となり", 1555830), ("です", 1628500)]), "{path:?}");
+}
+
+/// とは before a word of difference is と + は (君のとは違う)
+/// and stays before 何か; ので before ある as a copula is の + で (ないので
+/// ある) and stays before ある程度; 物の "a mere" only before a number.
+#[test]
+fn entry_context_towa_node_mono_no() {
+    // ichiran: の / とは / 違う
+    let path = best_path_text_and_seq("私の計画は君のとは違う。");
+    assert!(has_run(&path, &[("と", 1008490), ("は", 2028920), ("違う", 1158880)]), "{path:?}");
+    let path = best_path_text_and_seq(")、「人間とは何か」(Was ist der Mensch?");
+    assert!(has_run(&path, &[("人間", 1366770), ("とは", 2028950), ("何か", 1188270)]), "{path:?}");
+
+    // ichiran: ない / ので / ある
+    let path = best_path_text_and_seq("かれの外に，あなたがたに神はないのである。");
+    assert!(has_run(&path, &[("の", 1469800), ("で", 2028980), ("ある", 1296400)]), "{path:?}");
+    let path = best_path_text_and_seq(
+        "画像も公開できますがデータ容量が大きいとエラーになりますのである程度縮小してから添付してください。",
+    );
+    assert!(has_run(&path, &[("ので", 1009970), ("ある程度", 1981700)]), "{path:?}");
+
+    // ichiran: あらゆる / 物の / 価格
+    let path = best_path_text_and_seq(
+        "シニックと言うのは何だ?あらゆる物の価格を知って、いかなる物の価値を知らぬ人間である。",
+    );
+    assert!(has_run(&path, &[("あらゆる", 1586780), ("物", 1502390), ("の", 1469800)]), "{path:?}");
+}
+
+/// そこで "so" after a particle is そこ + で; ことから before
+/// 始める is こと + から; ものになる after a modifier is もの + に + なる;
+/// のく "to step aside" before に is の + くに.
+#[test]
+fn entry_context_sokode_kotokara_mononinaru_noku() {
+    // ichiran: は / そこで / 終わり
+    let path = best_path_text_and_seq("恋はそこで終わりではありません。");
+    assert!(has_run(&path, &[("そこ", 1006670), ("で", 2028980)]), "{path:?}");
+
+    // ichiran: 試す / ことから / 始めました
+    let path = best_path_text_and_seq(
+        "全身に使用可能とのことでしたが、私が重点的に使いたかったのは顔だったため、まずはサンプルをもらってきて試すことから始めました。",
+    );
+    assert!(has_run(&path, &[("こと", 1313580), ("から", 1002980)]), "{path:?}");
+    // ことから before a comma stays
+    let path = best_path_text_and_seq(
+        "県北部は粟が多く収穫されたことから「粟国」(あわのくに)、県南部は「長国」(ながのくに)であったが、後に統合され、令制国では阿波国(あわのくに)と呼ばれていた。",
+    );
+    assert!(has_run(&path, &[("ことから", 2026620)]), "{path:?}");
+    // ichiran: あわ / のく / に
+    assert!(has_run(&path, &[("の", 1469800), ("くに", 1592250)]), "{path:?}");
+
+    // ichiran: 不明瞭 / な / ものになっている
+    let path = best_path_text_and_seq(
+        "式に余分の変数を加えたことによって、この実験結果は不明瞭なものになっている。",
+    );
+    assert!(has_text_run(&path, &["な", "もの", "に", "なっている"]), "{path:?}");
+}
+
+/// Under the match_ichiran setting the multi-word entries keep ichiran's
+/// choice.
+#[test]
+fn entry_context_is_off_under_match_ichiran() {
+    let ctx = crate::test_support::shared_match_ichiran_ctx();
+    let words = best_path_words_with(&ctx, "スミスが選ばれたら、彼は辞職をすると言った。");
+    assert_eq!(word_with_text(&words, "すると")["seq"], json!(1006280));
+    // とは comes with two alternatives: the entry and と + は as one word
+    let words = best_path_words_with(&ctx, "私の計画は君のとは違う。");
+    let towa = words
+        .iter()
+        .find(|word| word["alternative"][0]["text"] == "とは")
+        .unwrap_or_else(|| panic!("no word とは in {words:?}"));
+    assert_eq!(towa["alternative"][0]["seq"], json!(2028950));
+}
+
+/// 一人で and 自分で before ある as a copula are X + で (一人
+/// である) and stay before a verb; あるとき after a particle is ある + とき
+/// and stays at the start; ところへ after の is ところ + へ and stays after a
+/// verb; この節 before a particle is この + 節.
+#[test]
+fn entry_context_de_copula_arutoki_tokoroe_konosetsu() {
+    // ichiran: の / 一人で / ある
+    let path = best_path_text_and_seq("音楽に関しては、彼は最も有名な批評家の一人である。");
+    assert!(has_run(&path, &[("一人", 1576150), ("で", 2028980), ("ある", 1296400)]), "{path:?}");
+    let path = best_path_text_and_seq("一人で森の奥に入っちゃだめだ");
+    assert!(has_run(&path, &[("一人で", 1163700)]), "{path:?}");
+    // ichiran: 続ける / 自分で / ありたい
+    let path = best_path_text_and_seq("理想を追い求め、努力し続ける自分でありたい。");
+    assert!(has_text_run(&path, &["自分", "で", "ありたい"]), "{path:?}");
+    let path = best_path_text_and_seq("問題がなんであれ");
+    assert!(has_text_run(&path, &["が", "なんで", "あれ"]), "{path:?}");
+
+    // ichiran: が / あるとき / は
+    let path = best_path_text_and_seq("時間があるときは今でもたまに一緒に来てくれるのがうれしいです。");
+    assert!(has_run(&path, &[("が", 2028930), ("ある", 1296400), ("とき", 1315840)]), "{path:?}");
+    let path = best_path_text_and_seq("左全域的かつ右全域的であるときに限って対応と呼ぶこともある。");
+    assert!(has_run(&path, &[("で", 2028980), ("ある", 1296400), ("とき", 1315840)]), "{path:?}");
+    let path = best_path_text_and_seq("あるときアポローンとポセイドーンはゼウスに対する反乱をくわだてた。");
+    assert!(has_run(&path, &[("あるとき", 1153610)]), "{path:?}");
+
+    // ichiran: の / ところへ / ブドウ酒
+    let path = best_path_text_and_seq("わたしのところへブドウ酒を回して下さい。");
+    assert!(has_run(&path, &[("の", 1469800), ("ところ", 1343100), ("へ", 2029000)]), "{path:?}");
+    let path = best_path_text_and_seq("仕事に出かけようとしているところへ電話が鳴った。");
+    assert!(has_run(&path, &[("ところへ", 2097010), ("電話", 1443840)]), "{path:?}");
+
+    // ichiran: この節 / では
+    let path = best_path_text_and_seq("この節では、ゲーム本編内で語られる設定を中心に記述する。");
+    assert!(has_run(&path, &[("この", 1582920), ("節", 1386140)]), "{path:?}");
+}
+
+/// そうですね and と言って only start a chunk (好きだそうですね
+/// is そう + です + ね); a word left over once とも, すると or とは is dropped
+/// does not take its place (よいとも言われ is よい + と + も, 薬だったりする
+/// is だったり + する, 物質のときとは is とき + と + は).
+#[test]
+fn entry_context_soudesune_toitte_and_left_over_words() {
+    // ichiran: だ / そうですね
+    let path = best_path_text_and_seq("あなた方アメリカ人はあちこち引っ越すのが好きだそうですね。");
+    assert!(has_run(&path, &[("そう", 1006610), ("です", 1628500), ("ね", 2029080)]), "{path:?}");
+    let path = best_path_text_and_seq("そうですね、部屋を掃除したりします。");
+    assert!(has_run(&path, &[("そうですね", 2008670)]), "{path:?}");
+    // ichiran: だ / と言って / よ
+    let path = best_path_text_and_seq("私が魔女だと言ってよ。");
+    assert!(has_text_run(&path, &["だ", "と", "言って", "よ"]), "{path:?}");
+
+    // ichiran: よい / とも / 言われていた
+    let path = best_path_text_and_seq("また、中国では、庚申の日には、菜食するのがよいとも言われていた。");
+    assert!(has_run(&path, &[("よい", 1605820), ("と", 1008490), ("も", 2028940)]), "{path:?}");
+    // before: だった / りする / と
+    let path = best_path_text_and_seq("肌が元々敏感肌だったりするとインパクトが強すぎることがあるようです。");
+    assert!(has_run(&path, &[("だったり", 10535346), ("する", 1157170), ("と", 1008490)]), "{path:?}");
+    // before: だった / りする / とき; ichiran: だったり / すると / きも
+    let path = best_path_text_and_seq(
+        "痛み止めとか、内科で別の病気でもらうのと同じ薬だったりするときもありますが、なんか歯科のが安いイメージ。",
+    );
+    assert!(has_run(&path, &[("だったり", 10535346), ("する", 1157170), ("とき", 1315840)]), "{path:?}");
+    // だ before する stays out: からだして is から + だして
+    let path = best_path_text_and_seq(
+        "丁寧な対応、のしも綺麗に仕上げていただき、ダンボールからだして、そのままお渡しできました。",
+    );
+    assert!(has_run(&path, &[("から", 1002980), ("だして", 10357419)]), "{path:?}");
+    // ichiran: とき / とは
+    let path = best_path_text_and_seq(
+        "ただし純物質のときとは違って、大抵の場合は沸騰し続けるうちに溶液の温度が少しずつ上昇していく。",
+    );
+    assert!(has_run(&path, &[("とき", 1315840), ("と", 1008490), ("は", 2028920)]), "{path:?}");
+}
+
+/// Under the match_ichiran setting だったり is followed by ichiran's すると
+/// and あるとき stays after a particle.
+#[test]
+fn entry_context_step_two_is_off_under_match_ichiran() {
+    let ctx = crate::test_support::shared_match_ichiran_ctx();
+    let words = best_path_words_with(
+        &ctx,
+        "痛み止めとか、内科で別の病気でもらうのと同じ薬だったりするときもありますが、なんか歯科のが安いイメージ。",
+    );
+    assert_eq!(word_with_text(&words, "だったり")["seq"], json!(10535346));
+    assert_eq!(word_with_text(&words, "すると")["seq"], json!(1006280));
+    let words = best_path_words_with(&ctx, "時間があるときは今でもたまに一緒に来てくれるのがうれしいです。");
+    assert_eq!(word_with_text(&words, "あるとき")["seq"], json!(1153610));
+}
+
+/// のです does not follow the particle も, so 製造されたもの
+/// です is もの + です; も before other の-words stays (何年ものちに).
+#[test]
+fn particle_mo_is_not_followed_by_nodesu() {
+    // ichiran: 製造された / も / のです
+    for sentence in [
+        "この飛行機はフランスで製造されたものです。",
+        "品質管理が徹底されているアイテムを選ぶように心がけたいものです。",
+        "それぞれ、丸・電球・チェックボックス・帽子をデザインしたものです。",
+    ] {
+        let path = best_path_text_and_seq(sentence);
+        assert!(has_run(&path, &[("もの", 1502390), ("です", 1628500)]), "{sentence} {path:?}");
+    }
+    let path = best_path_text_and_seq("そして何年ものちに再び男の子は、戻ってきた。");
+    assert!(has_text_run(&path, &["何年", "も", "のち"]), "{path:?}");
+
+    // under the match_ichiran setting も + のです stays
+    let ctx = crate::test_support::shared_match_ichiran_ctx();
+    let words = best_path_words_with(&ctx, "この飛行機はフランスで製造されたものです。");
+    assert_eq!(word_with_text(&words, "のです")["seq"], json!(2087820));
+}
+
+/// A one-kanji word does not cut a common two-kanji word
+/// after a head word of two or more characters (経済学 + 科 is 経済 + 学科);
+/// a one-kanji head (冷戦 + 中) stays, and number words are not its: 1990年代
+/// is 1990 + 年代 (kani_counter_after_number).
+#[test]
+fn one_kanji_word_does_not_cut_a_two_kanji_word() {
+    // ichiran: 経済学 / 科
+    let path = best_path_text_and_seq("近畿大学商経学部経済学科を卒業後上京し、ライター・編集業に携わる。");
+    assert!(has_run(&path, &[("経済", 1251320), ("学科", 1206590)]), "{path:?}");
+    // ichiran: 雲南市 / 民
+    let path = best_path_text_and_seq("雲南市民の足となって走っているのが『雲南市民バス』です。");
+    assert!(has_run(&path, &[("雲南", 12317523), ("市民", 1308690), ("の", 1469800)]), "{path:?}");
+    // ichiran: 生理学 / 会
+    let path = best_path_text_and_seq("日本生理学会では体の基本的な機能と仕組みを解き明かそうとしています。");
+    assert!(has_run(&path, &[("生理", 1379580), ("学会", 1206610)]), "{path:?}");
+
+    let path = best_path_text_and_seq(
+        "冷戦中だったため、西側の状況は国家にとっても国民にとっても指標であったが、東ドイツは西ドイツの経済成長の速度に、端から追いついておらず、このことは国民を怒らせた。",
+    );
+    assert!(has_run(&path, &[("冷戦", 1557060), ("中", 1620400)]), "{path:?}");
+    let path = best_path_text_and_seq(
+        "自動改札機は、1990年代初頭からの各駅への本格導入以前にも1974年頃から有楽町線銀座一丁目駅とともに試験的に設置されていた。",
+    );
+    assert!(has_text_run(&path, &["1990", "年代", "初頭"]), "{path:?}");
+
+    // under the match_ichiran setting 経済学 + 科 stays
+    let ctx = crate::test_support::shared_match_ichiran_ctx();
+    let words = best_path_words_with(&ctx, "近畿大学商経学部経済学科を卒業後上京し、ライター・編集業に携わる。");
+    assert_eq!(word_with_text(&words, "経済学")["seq"], json!(1251380));
+    assert_eq!(word_with_text(&words, "科")["seq"], json!(1192680));
+}
+
+/// Expression entries in a context their meaning does not
+/// fit are their parts: ということは inside a chunk, 死に after の, 無いと,
+/// と + よばれた, なか after a verb, その上 before の, どうした + って at the
+/// end, ように + して before a new verb, とは before an adverb and a word of
+/// difference.
+#[test]
+fn expression_entries_split_where_the_text_has_their_parts() {
+    // ichiran: だ / ということは / 明らか
+    let path = best_path_text_and_seq("彼女が病気だということは明らかだ。");
+    assert!(has_run(&path, &[("という", 1922760), ("こと", 1313580), ("は", 2028920)]), "{path:?}");
+    let path = best_path_text_and_seq("ということは、それだけ認知度が低いいう証拠である。");
+    assert!(has_run(&path, &[("ということは", 2136300)]), "{path:?}");
+
+    // ichiran: の / 死に / 落胆している
+    let path = best_path_text_and_seq("彼は妻の死に落胆している。");
+    assert!(has_run(&path, &[("の", 1469800), ("死", 1310720), ("に", 2028990)]), "{path:?}");
+    // ichiran: が / 無いと / 出来ない
+    let path = best_path_text_and_seq("これは、よほどこの商品に自信が無いと出来ないと思います。");
+    assert!(has_run(&path, &[("無い", 1529520), ("と", 1008490)]), "{path:?}");
+    // ichiran: と / よ / ばれた
+    let path = best_path_text_and_seq("丙号ボギー客車とよばれた。");
+    assert!(has_text_run(&path, &["と", "よばれた"]), "{path:?}");
+    // ichiran: 発売する / な / か
+    let path = best_path_text_and_seq(
+        "他社がセミプロ用のハイエンド機種を発売するなか、小型化を追求したデジタルムービーを発表。",
+    );
+    assert!(has_run(&path, &[("なか", 1423310)]), "{path:?}");
+    let path = best_path_text_and_seq(
+        "映画の上映が終了し、観客の拍手が鳴り響くなか、スタッフが舞台上で楽器のセッティングを始めると場内は期待でざわついた。",
+    );
+    assert!(has_run(&path, &[("なか", 1423310)]), "{path:?}");
+    // ichiran: その上 / の
+    let path = best_path_text_and_seq("その上のデータを回復します。");
+    assert!(has_text_run(&path, &["その", "上", "の"]), "{path:?}");
+    // ichiran: が / どうしたって
+    let path = best_path_text_and_seq("ディスコ -サンタがどうしたって?");
+    assert!(has_text_run(&path, &["どうした", "って"]), "{path:?}");
+    // ichiran: 描く / ようにして / 連なる
+    let path = best_path_text_and_seq(
+        "アメリカ合衆国のフロリダ半島南端、および、メキシコのユカタン半島東端から、ベネズエラの北西部沿岸にかけて、少なくとも7000の島、小島、岩礁、珊瑚礁がカーブを描くようにして連なる。",
+    );
+    assert!(has_text_run(&path, &["ように", "して", "連なる"]), "{path:?}");
+    let path = best_path_text_and_seq("テープには日が当たらないようにして下さい。");
+    assert!(has_text_run(&path, &["ようにして", "下さい"]), "{path:?}");
+    // ichiran: と / とは / 全く / 異なる
+    let path = best_path_text_and_seq("このため睡眠と意識障害とは全く異なるものである。");
+    assert!(has_text_run(&path, &["と", "は", "全く", "異なる"]), "{path:?}");
+    let path = best_path_text_and_seq("いいから黙って。");
+    assert!(has_run(&path, &[("いいから", 2209490)]), "{path:?}");
+    // the words left once ようにして and ということは are dropped
+    let path = best_path_text_and_seq("そのようにして、彼はその大学に入学した。");
+    assert!(has_run(&path, &[("その", 1006830), ("ように", 1013110)]), "{path:?}");
+    let path = best_path_text_and_seq(
+        "彼女が都市に住んでいるか、それとも田舎に住んでいるかということは、どうでも良いことだ。",
+    );
+    assert!(has_text_run(&path, &["か", "という", "こと", "は"]), "{path:?}");
+    // ichiran: ヒギンソン / のだ; のだ after a katakana adjective stays
+    let path = best_path_text_and_seq("ヒギンソンのだ 特殊部隊でもらっただろ");
+    assert!(has_text_run(&path, &["ヒギンソン", "の", "だ"]), "{path:?}");
+    let path = best_path_text_and_seq("これがまた、とってもカワイイのだ」と紹介されている。");
+    assert!(has_run(&path, &[("カワイイ", 1577200), ("のだ", 2849387)]), "{path:?}");
+
+    // under the match_ichiran setting ということは stays
+    let ctx = crate::test_support::shared_match_ichiran_ctx();
+    let words = best_path_words_with(&ctx, "彼女が病気だということは明らかだ。");
+    let toiukotowa = words
+        .iter()
+        .find(|word| word["text"] == "ということは" || word["alternative"][0]["text"] == "ということは")
+        .unwrap_or_else(|| panic!("no word ということは in {words:?}"));
+    assert!(toiukotowa.to_string().contains("2136300"), "{toiukotowa}");
+}
+
+/// ことがある, ものがある and their families are こと /
+/// もの "a thing" + が + ある where something modifies こと or もの: a want
+/// (言いたいこと), a word of kind (いろんなこと, ようなもの), の, an adjective
+/// outside the present forms (不愉快なことはない), or a bare verb after 何も
+/// or 他に (何もすることがない). もので and ものですか after の are もの +
+/// で / です.
+#[test]
+fn koto_and_mono_expressions_after_a_modifier_are_their_parts() {
+    // ichiran: な / ことはない
+    let path = best_path_text_and_seq("これ以上に不愉快なことはない。");
+    assert!(has_run(&path, &[("な", 2029110), ("こと", 1313580), ("は", 2028920)]), "{path:?}");
+    assert!(has_text_run(&path, &["こと", "は", "ない"]), "{path:?}");
+    // ichiran: やる / ことがある
+    let path = best_path_text_and_seq("他にやることがあるの。");
+    assert!(has_run(&path, &[("やる", 1012980), ("こと", 1313580), ("が", 2028930)]), "{path:?}");
+    // ichiran: する / ことがない
+    let path = best_path_text_and_seq("今日は何もすることがない。");
+    assert!(has_run(&path, &[("する", 1157170), ("こと", 1313580), ("が", 2028930)]), "{path:?}");
+    // ichiran: ような / ものがある
+    let path = best_path_text_and_seq("脇の下にゴリゴリしたしこりのようなものがある。");
+    assert!(has_run(&path, &[("ような", 2409180), ("もの", 1502390), ("が", 2028930)]), "{path:?}");
+    // ichiran: ような / もので
+    let path = best_path_text_and_seq("歴史は量子物理学のようなもので、観測者が観測した事象に影響してしまう。");
+    assert!(has_run(&path, &[("もの", 1502390), ("で", 2028980)]), "{path:?}");
+    // ichiran: の / ものですか
+    let path = best_path_text_and_seq("この本は健夫のものですか。");
+    assert!(has_run(&path, &[("もの", 1502390), ("です", 1628500), ("か", 2028970)]), "{path:?}");
+
+    // after a past verb, after a verb in the present, after an adjective in
+    // the present: the expression stays
+    let path = best_path_text_and_seq("私はオーストラリアへ3度行ったことがある。");
+    assert!(has_run(&path, &[("ことがある", 1004540)]), "{path:?}");
+    let path = best_path_text_and_seq("天才は時として態度が粗野なことがある。");
+    assert!(has_run(&path, &[("ことがある", 1004540)]), "{path:?}");
+    let path = best_path_text_and_seq("現在、両国の不信感は根深いものがある。");
+    assert!(has_run(&path, &[("根深い", 1290200), ("ものがある", 2179460)]), "{path:?}");
+
+    // under the match_ichiran setting ことはない stays
+    let ctx = crate::test_support::shared_match_ichiran_ctx();
+    let words = best_path_words_with(&ctx, "これ以上に不愉快なことはない。");
+    assert_eq!(word_with_text(&words, "ことはない")["seq"], json!(2585230));
+}
+
+/// ところで, ところが, そこで and ときには inside a chunk
+/// are their parts (きわどいところで, こんなところが, そしてそこで, 家に
+/// 着いた時には); at the start of a chunk they stay. ころ after と is the
+/// end of ところ (40歳になるところ, not になると + ころ).
+#[test]
+fn tokoro_soko_toki_expressions_inside_a_chunk_are_their_parts() {
+    // ichiran: きわどい / ところで
+    let path = best_path_text_and_seq("きわどいところで終電に間に合った。");
+    assert!(has_run(&path, &[("ところ", 1343100), ("で", 2028980)]), "{path:?}");
+    // ichiran: こんな / ところが
+    let path = best_path_text_and_seq("こんなところが本当にあるなんて、嘘みたい。");
+    assert!(has_run(&path, &[("ところ", 1343100), ("が", 2028930)]), "{path:?}");
+    // ichiran: そして / そこで
+    let path = best_path_text_and_seq("そしてそこで旧友に会った。");
+    assert!(has_run(&path, &[("そこ", 1006670), ("で", 2028980)]), "{path:?}");
+    // ichiran: 着いた / 時には
+    let path = best_path_text_and_seq("家に着いた時にはもう暗かった。");
+    assert!(has_run(&path, &[("時", 1315840), ("には", 2215430)]), "{path:?}");
+    // ichiran: になると / ころ
+    let path = best_path_text_and_seq("当時彼は40歳になるところだった。");
+    assert!(has_run(&path, &[("に", 2028990), ("なる", 1375610), ("ところ", 1343100)]), "{path:?}");
+    // after a particle, at the start of a chunk: the expression stays
+    let path = best_path_text_and_seq("良さそうにみえる馬でも時には弱ることもある。");
+    assert!(has_run(&path, &[("でも", 1008460), ("時には", 1315860)]), "{path:?}");
+    let path = best_path_text_and_seq("ところで、明日は暇?");
+    assert!(has_run(&path, &[("ところで", 1343110)]), "{path:?}");
+
+    // under the match_ichiran setting 時には stays
+    let ctx = crate::test_support::shared_match_ichiran_ctx();
+    let words = best_path_words_with(&ctx, "家に着いた時にはもう暗かった。");
+    assert_eq!(word_with_text(&words, "時には")["seq"], json!(1315860));
+}
+
+/// のに is の + に where に goes with the word after
+/// (研究するのに値する, 失敗したのには驚いた); かと is か + と (割ったのかと
+/// 彼にたずねると, 行こうかと思っています); 本の in kanji is 本 + の
+/// unless a small amount follows.
+#[test]
+fn noni_kato_honno_split_where_the_text_has_their_parts() {
+    // ichiran: 研究する / のに / 値する
+    let path = best_path_text_and_seq("その論文は注意深く研究するのに値する。");
+    assert!(has_run(&path, &[("の", 1469800), ("に", 2028990), ("値する", 1609040)]), "{path:?}");
+    // ichiran: 失敗した / のに / は / 驚いた
+    let path = best_path_text_and_seq("彼が失敗したのには驚いた。");
+    assert!(has_run(&path, &[("の", 1469800), ("には", 2215430)]), "{path:?}");
+    // ichiran: から / な / のに / 気がついた
+    let path = best_path_text_and_seq("鳥かごがからなのに気がついた。");
+    assert!(has_text_run(&path, &["な", "の", "に", "気がついた"]), "{path:?}");
+    // ichiran: 割った / の / かと
+    let path = best_path_text_and_seq("誰が窓ガラスを割ったのかと彼にたずねると、少年達は皆自分ではないという顔をした。");
+    assert!(has_run(&path, &[("のか", 2527710), ("と", 1008490)]), "{path:?}");
+    // ichiran: 本の / 最初
+    let path = best_path_text_and_seq("その本の最初の数ページは飛ばしたんだ。");
+    assert!(has_run(&path, &[("本", 1522150), ("の", 1469800), ("最初", 1293990)]), "{path:?}");
+    // "for" before は after a present verb, "although", 本の少し: the
+    // entries stay
+    let path = best_path_text_and_seq("泳ぐのにはうってつけの場所です。");
+    assert!(has_run(&path, &[("のに", 1009980), ("は", 2028920)]), "{path:?}");
+    let path = best_path_text_and_seq("5分前バッグをここにおいといたのにもうなくなっている。");
+    assert!(has_run(&path, &[("のに", 1009980), ("もう", 1012480)]), "{path:?}");
+    let path = best_path_text_and_seq("私は山へ行こうかと思っています。");
+    assert!(has_run(&path, &[("行こう", 10352958), ("かと", 2871200)]), "{path:?}");
+    // 何かと "in various ways" is its own entry and stays
+    let path = best_path_text_and_seq("ウエットティッシュは携帯しておくと何かと便利ですよ。");
+    assert!(has_run(&path, &[("何かと", 1189280), ("便利", 1512610)]), "{path:?}");
+
+    // under the match_ichiran setting のに stays
+    let ctx = crate::test_support::shared_match_ichiran_ctx();
+    let words = best_path_words_with(&ctx, "その論文は注意深く研究するのに値する。");
+    assert_eq!(word_with_text(&words, "のに")["seq"], json!(1009980));
+}
+
+/// Particle pairs and phrase entries (とも, だって, よって, さえない, 自分で,
+/// 帽子を取る, 人がいい, その実, この通り, そう言う, 全体に, につけて, それに,
+/// ある人, かの) are their parts where the text means the parts.
+#[test]
+fn particle_pairs_and_phrase_entries_split_where_the_text_has_their_parts() {
+    // ichiran: 未来 / とも / 関係
+    let path = best_path_text_and_seq("われわれはみんな、現在はもちろん過去や未来とも関係がある。");
+    assert!(has_run(&path, &[("未来", 1528060), ("と", 1008490), ("も", 2028940), ("関係", 1215810)]), "{path:?}");
+    // ichiran: 画家 / だって / 知ってる
+    let path = best_path_text_and_seq("トムが画家だって知ってるよ。");
+    assert!(has_run(&path, &[("だ", 2089020), ("って", 2086960)]), "{path:?}");
+    // ichiran: じっとしてない / よって / 言われます
+    let path = best_path_text_and_seq("こんなにじっとしてないよって言われますけど、皆どんな感じなんですかね。");
+    assert!(has_run(&path, &[("よ", 2029090), ("って", 2086960)]), "{path:?}");
+    // ichiran: こと / さえない
+    let path = best_path_text_and_seq("メアリーはデートに誘われたことさえないんだ。");
+    assert!(has_run(&path, &[("さえ", 1005120), ("ない", 10475311)]), "{path:?}");
+    // ichiran: 自分で / は / ない
+    let path = best_path_text_and_seq("少年達は皆自分ではないという顔をした。");
+    assert!(has_run(&path, &[("自分", 1318610), ("ではない", 10019840)]), "{path:?}");
+    // ichiran: 彼 / の / 帽子を取ろうとした
+    let path = best_path_text_and_seq("彼女は彼の帽子を取ろうとした。");
+    assert!(has_text_run(&path, &["帽子", "を", "取ろうとした"]), "{path:?}");
+    // ichiran: 町を通っていく
+    let path = best_path_text_and_seq("町を通っていく。");
+    assert!(has_text_run(&path, &["町", "を", "通っていく"]), "{path:?}");
+    // ichiran: 面白い / 人がいい / な
+    let path = best_path_text_and_seq("面白い人がいいな。");
+    assert!(has_run(&path, &[("人", 1580640), ("が", 2028930), ("いい", 2820690)]), "{path:?}");
+    // ichiran: 耳 / が / いいって言う
+    let path = best_path_text_and_seq("犬は人間より耳がいいって言うけど、ホントかな?");
+    assert!(has_run(&path, &[("いい", 2820690), ("って", 2086960), ("言う", 1587040)]), "{path:?}");
+    // ichiran: 眺め / が / いいって言ってた
+    let path = best_path_text_and_seq("コラル オーシャンビューの 眺めがいいって言ってたけど... これ程とは思わなかったろ？");
+    assert!(has_text_run(&path, &["眺め", "が", "いい", "って", "言ってた"]), "{path:?}");
+    // ichiran: の / 人が良い / かな
+    let path = best_path_text_and_seq(
+        "血液型占いでは、その人の性格だけでなく、どの血液型の人と相性が良いのか、恋愛をするならどの血液型の人が良いかなども占ってくれるのです。",
+    );
+    assert!(has_text_run(&path, &["の", "人", "が", "良い"]), "{path:?}");
+    // ichiran: 現象 / とい / って
+    let path = best_path_text_and_seq("これは「光浸現象」といって、明るい光が暗い方に飛び出して見える現象です。");
+    assert!(has_text_run(&path, &["現象", "と", "いって"]), "{path:?}");
+    // ichiran: いい目をみ / せる
+    let path = best_path_text_and_seq("私はもっといい目をみせることができる。");
+    assert!(has_run(&path, &[("いい目", 2855598), ("を", 2029010), ("みせる", 1259210)]), "{path:?}");
+    // ichiran: その実 / で
+    let path = best_path_text_and_seq("木はその実で分かる。");
+    assert!(has_text_run(&path, &["その", "実", "で"]), "{path:?}");
+    // ichiran: この通り / の / 向こう
+    let path = best_path_text_and_seq("彼の家はこの通りの向こうにあります。");
+    assert!(has_text_run(&path, &["この", "通り", "の"]), "{path:?}");
+    // ichiran: その結果 / を
+    let path = best_path_text_and_seq("君はその結果を説明しなければならない。");
+    assert!(has_run(&path, &[("その", 1006830), ("結果", 1254690), ("を", 2029010)]), "{path:?}");
+    // ichiran: それが何か / 知っています
+    let path = best_path_text_and_seq("あなたはそれが何か知っていますか。");
+    assert!(has_run(&path, &[("それ", 1006970), ("が", 2028930), ("何か", 1188270)]), "{path:?}");
+    // ichiran: そう言う / の
+    let path = best_path_text_and_seq("そう言うのももっともだ。");
+    assert!(has_run(&path, &[("言う", 1587040), ("の", 1469800)]), "{path:?}");
+    // ichiran: の / ご親切に / は
+    let path = best_path_text_and_seq("あなたのご親切にはお礼の申し上げようもありません。");
+    assert!(has_run(&path, &[("ご", 1270190), ("親切", 1365250), ("には", 2215430)]), "{path:?}");
+    // ichiran: 思想 / 全体に / 及んでいる
+    let path = best_path_text_and_seq("アウグスティヌスの思想的影響はキリスト教にとどまらず、西洋思想全体に及んでいるといっても過言ではない。");
+    assert!(has_run(&path, &[("全体", 1395660), ("に", 2028990)]), "{path:?}");
+    // ichiran: 地面 / につけて / いなさい
+    let path = best_path_text_and_seq("両足をしっかりと地面につけていなさい。");
+    assert!(has_text_run(&path, &["地面", "に", "つけて"]), "{path:?}");
+    // ichiran: それに / 驕らず
+    let path = best_path_text_and_seq("君の実力なら楽勝だとは思うが、それに驕らず、まずはクラスのみんなと切磋琢磨していって欲しい。");
+    assert!(has_run(&path, &[("それ", 1006970), ("に", 2028990)]), "{path:?}");
+    // ichiran: に / ある人 / は
+    let path = best_path_text_and_seq("この世にある人は誰でも多くの困難に対処しなければならない。");
+    assert!(has_run(&path, &[("人", 1580640), ("は", 2028920), ("誰でも", 1416850)]), "{path:?}");
+    // ichiran: お兄さん / かの
+    let path = best_path_text_and_seq("君が君のお兄さんかの、どちらかが間違っている。");
+    assert!(has_run(&path, &[("お兄さん", 1001830), ("か", 2028970), ("の", 1469800)]), "{path:?}");
+
+    // the entries stay where they fit: とも "both", 俺だって, 人がいい after
+    // は, ご親切に, この通りです, それが何か?, そう言う人, 全体に at the
+    // start, 見るにつけ, それに, ある人が, かの有名
+    let path = best_path_text_and_seq("出会いを求める気持ちは男女とも同じはず。");
+    assert!(has_run(&path, &[("男女", 1420110), ("とも", 1632180)]), "{path:?}");
+    let path = best_path_text_and_seq("俺だって分かるよ");
+    assert!(has_run(&path, &[("だって", 2643970), ("分かる", 1606560)]), "{path:?}");
+    let path = best_path_text_and_seq("彼女は人がいい。");
+    assert!(has_run(&path, &[("人がいい", 2250200)]), "{path:?}");
+    let path = best_path_text_and_seq("ご親切にありがとう。");
+    assert!(has_run(&path, &[("ご親切に", 2772620)]), "{path:?}");
+    let path = best_path_text_and_seq("この通りです。");
+    assert!(has_run(&path, &[("この通り", 2233930)]), "{path:?}");
+    let path = best_path_text_and_seq("それが何か?");
+    assert!(has_run(&path, &[("それが何か", 2850515)]), "{path:?}");
+    let path = best_path_text_and_seq("そう言う人もいるでしょう。");
+    assert!(has_run(&path, &[("そう言う", 1394680), ("人", 1580640)]), "{path:?}");
+    let path = best_path_text_and_seq("全体に柔らかで水気の多い草。");
+    assert!(has_run(&path, &[("全体に", 1395690)]), "{path:?}");
+    let path = best_path_text_and_seq("パリで撮った妻の写真を見るにつけ、あの時の楽しかった旅行を思い出す。");
+    assert!(has_run(&path, &[("見る", 1259290), ("につけ", 2840365)]), "{path:?}");
+    let path = best_path_text_and_seq("それに、車も多い。");
+    assert!(has_run(&path, &[("それに", 1007040)]), "{path:?}");
+    let path = best_path_text_and_seq("ある人が昨日私に会いに来た。");
+    assert!(has_run(&path, &[("ある人", 1153620)]), "{path:?}");
+    let path = best_path_text_and_seq("かの有名なアルゼンチン・タンゴはこの街のボカ地区で育った。");
+    assert!(has_run(&path, &[("かの", 2845746)]), "{path:?}");
+
+    // under the match_ichiran setting the entries stay
+    let ctx = crate::test_support::shared_match_ichiran_ctx();
+    let words = best_path_words_with(&ctx, "トムが画家だって知ってるよ。");
+    assert_eq!(word_with_text(&words, "だって")["seq"], json!(2643970));
+    let words = best_path_words_with(&ctx, "君はその結果を説明しなければならない。");
+    assert_eq!(word_with_text(&words, "その結果")["seq"], json!(2851217));
+}
+
+/// Under the match_ichiran setting the phrase entries stay whole.
+#[test]
+fn phrase_entry_rules_are_off_under_match_ichiran() {
+    let ctx = crate::test_support::shared_match_ichiran_ctx();
+    let cases: &[(&str, &[&str])] = &[
+        ("また、中国では、庚申の日には、菜食するのがよいとも言われていた。", &["よい", "とも", "言われていた"]),
+        (
+            "ただし純物質のときとは違って、大抵の場合は沸騰し続けるうちに溶液の温度が少しずつ上昇していく。",
+            &["とき", "とは", "違って"],
+        ),
+        ("これは「光浸現象」といって、明るい光が暗い方に飛び出して見える現象です。", &["現象", "とい", "って"]),
+        ("ディスコ -サンタがどうしたって?", &["が", "どうしたって"]),
+        ("ヒギンソンのだ 特殊部隊でもらっただろ", &["ヒギンソン", "のだ"]),
+        ("こんなにじっとしてないよって言われますけど、皆どんな感じなんですかね。", &["よって", "言われます"]),
+        ("メアリーはデートに誘われたことさえないんだ。", &["こと", "さえない"]),
+        ("彼女は彼の帽子を取ろうとした。", &["帽子を取ろうとした"]),
+        ("町を通っていく。", &["町を通っていく"]),
+        ("面白い人がいいな。", &["面白い", "人がいい"]),
+        ("犬は人間より耳がいいって言うけど、ホントかな?", &["が", "いいって言う"]),
+        ("私はもっといい目をみせることができる。", &["いい目をみ", "せる"]),
+        ("木はその実で分かる。", &["その実", "で"]),
+        ("あなたはそれが何か知っていますか。", &["それが何か", "知っています"]),
+        ("あなたのご親切にはお礼の申し上げようもありません。", &["の", "ご親切に", "は"]),
+    ];
+    for (sentence, expected) in cases {
+        let path: Vec<(String, Option<i64>)> = best_path_words_with(&ctx, sentence)
+            .iter()
+            .map(|word| {
+                let entry = word.get("alternative").map_or(word, |alternatives| &alternatives[0]);
+                (entry["text"].as_str().unwrap_or_default().to_owned(), entry["seq"].as_i64())
+            })
+            .collect();
+        assert!(has_text_run(&path, expected), "{sentence}: {path:?}");
+    }
+}
+
+/// Under the match_ichiran setting the suffix, prefix, kana word and particle
+/// rules leave ichiran's words.
+#[test]
+fn affix_and_particle_rules_are_off_under_match_ichiran() {
+    let ctx = crate::test_support::shared_match_ichiran_ctx();
+    let cases: &[(&str, &[(&str, i64)])] = &[
+        (
+            "しかし、アスタチン211は細胞殺傷性の高エネルギーのα線を放出するため、癌の治療という用途に期待されている。",
+            &[("高", 1633260), ("エネルギー", 1029430)],
+        ),
+        ("もとの場所に戻して下さい。", &[("も", 2028940), ("と", 1008490), ("の", 1469800)]),
+        ("土・日に働くという考え方は好きじゃない。", &[("土", 1445270)]),
+        (
+            "1992年、ボスニア政府はセルビア人がボイコットする中で国民投票(英語版)を強行し、独立を決定した。",
+            &[("中", 1620400), ("で", 2028980)],
+        ),
+        ("古代末にはアテネも衰退していく。", &[("末に", 1525280)]),
+        (
+            "翌週から監督は絵コンテ作業に入り、メインスタッフたちも本格的な制作準備に入った。",
+            &[("に", 2028990), ("入り", 1465410)],
+        ),
+        ("とはいってもちゃんと理由も有ります！", &[("はい", 1010080), ("って", 2086960)]),
+        (
+            "これは、マシンによってインナーマッスルを強制的に運動させることで緩みを引き締めるものです。",
+            &[("も", 2028940), ("のです", 2087820)],
+        ),
+        (
+            "非決定性は、解が唯一とは限らない場合、処理系側から見てひとつの解に決定できない場合、外部からの選択の余地を与える。",
+            &[("側から", 2128130)],
+        ),
+    ];
+    for (sentence, expected) in cases {
+        let path: Vec<(String, Option<i64>)> = best_path_words_with(&ctx, sentence)
+            .iter()
+            .map(|word| {
+                let entry = word.get("alternative").map_or(word, |alternatives| &alternatives[0]);
+                (entry["text"].as_str().unwrap_or_default().to_owned(), entry["seq"].as_i64())
+            })
+            .collect();
+        assert!(has_run(&path, expected), "{sentence}: {path:?}");
+    }
+}

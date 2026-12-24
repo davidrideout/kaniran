@@ -6,6 +6,9 @@ use crate::dict::dao::KanjiText;
 use crate::dict::text_classes::NumberText;
 use crate::numbers::constants::{DIGIT_KANJI_DEFAULT, POWER_KANJI};
 use crate::numbers::kana_form::{number_to_kana, NumberToKanaOutput};
+use crate::numbers::kani_number_reading::{
+    kani_decimal_kana, kani_decimal_sound_number, KaniNumberForm,
+};
 use crate::numbers::kanji_form::{number_to_kanji, parse_number, NotANumber};
 
 /// Port of `ichiran/dict:counter-text` (`dict-counters.lisp:9`).
@@ -31,6 +34,12 @@ pub struct CounterText {
     pub common: Common,
     pub allowed: Vec<i32>,
     pub foreign: bool,
+    /// Not in ichiran: how kaniran reads the number (thousands commas,
+    /// decimals, a leading zero); `None` under the match_ichiran setting,
+    /// where the number is read as ichiran reads it. Example:
+    /// `Some(KaniNumberForm::Decimal { decimals: "5".into(), power: None })`
+    /// for 2.5倍.
+    pub kani_number: Option<KaniNumberForm>,
 }
 
 impl CounterText {
@@ -82,6 +91,18 @@ impl CounterText {
     pub fn value_string(&self) -> String {
         let head = if self.ordinalp {
             crate::dict::counters::methods::ordinal_str(self.number)
+        } else if let Some(KaniNumberForm::Decimal { decimals, power }) = &self.kani_number {
+            // Not in ichiran: a decimal shows its digits after the point.
+            let power_kanji = match power {
+                Some(4) => "万",
+                Some(8) => "億",
+                Some(12) => "兆",
+                _ => "",
+            };
+            format!("{}.{}{}", self.number, decimals, power_kanji)
+        } else if let Some(KaniNumberForm::Spoken(_)) = &self.kani_number {
+            // Not in ichiran: a time or a date shows as written.
+            self.number_text.clone()
         } else {
             self.number.to_string()
         };
@@ -109,7 +130,7 @@ impl CounterText {
     pub fn primary_get_kana_for(counter: &Counter) -> String {
         let base = counter.base();
         let n = base.number;
-        let number_kana = match number_to_kana(n, Some(KANA_HINT_SPACE), |x| {
+        let mut number_kana = match number_to_kana(n, Some(KANA_HINT_SPACE), |x| {
             number_to_kanji(x, DIGIT_KANJI_DEFAULT, POWER_KANJI, false)
         }) {
             NumberToKanaOutput::Joined(s) => s,
@@ -117,6 +138,21 @@ impl CounterText {
                 unreachable!("number-to-kana with Some(separator) always returns Joined")
             }
         };
+        // Not in ichiran: a decimal before a counter (2.5倍 にてんごばい), and
+        // 0 read ぜろ (0歳 ぜろさい) except before 時 (0時 れいじ).
+        match &base.kani_number {
+            Some(KaniNumberForm::Decimal { decimals, power }) => {
+                let decimal_kana = kani_decimal_kana(n, &number_kana, decimals, *power);
+                return crate::dict::counters::dispatchers::counter_join(
+                    counter,
+                    kani_decimal_sound_number(decimals, *power),
+                    decimal_kana,
+                    base.kana.clone(),
+                );
+            }
+            Some(_) if n == 0 && base.text != "時" => number_kana = "ぜろ".to_string(),
+            _ => {}
+        }
         crate::dict::counters::dispatchers::counter_join(
             counter,
             n,
@@ -149,6 +185,7 @@ impl CounterText {
             common: args.common,
             allowed: args.allowed.clone(),
             foreign: args.foreign,
+            kani_number: None,
         })
     }
 }
@@ -285,6 +322,40 @@ impl Counter {
         })
     }
 
+    /// Not in ichiran: [`Counter::new`] for a number kaniran reads its own
+    /// way. `integer_text` is what `parse_number` reads (`"1000"` for
+    /// 1,000), `number_text` the number as written (`"1,000"`), `form` how
+    /// it is read.
+    pub fn kani_new(
+        args: &CounterArgs,
+        number_text: &str,
+        integer_text: &str,
+        form: KaniNumberForm,
+    ) -> Result<Self, NotANumber> {
+        let mut counter = Counter::new(args, integer_text)?;
+        let base = counter.kani_base_mut();
+        base.number_text = number_text.to_string();
+        base.kani_number = Some(form);
+        Ok(counter)
+    }
+
+    /// Not in ichiran: [`Counter::base`], mutable.
+    fn kani_base_mut(&mut self) -> &mut CounterText {
+        match self {
+            Counter::Base(c) => c,
+            Counter::NumberText(c) => &mut c.0,
+            Counter::Age(c) => &mut c.0,
+            Counter::DaysKun(c) => &mut c.0,
+            Counter::DaysOn(c) => &mut c.0,
+            Counter::Halfhour(c) => &mut c.0,
+            Counter::Hifumi(c) => &mut c.base,
+            Counter::Months(c) => &mut c.0,
+            Counter::People(c) => &mut c.0,
+            Counter::Tsu(c) => &mut c.0,
+            Counter::Wari(c) => &mut c.0,
+        }
+    }
+
     /// Borrow the shared counter-text slot data underlying this
     /// variant. Used by dispatchers and by callers that need to read
     /// inherited slots (`text`, `kana`, `number`, `source`, etc.)
@@ -322,13 +393,22 @@ impl Counter {
     /// top-level [`crate::dict::accessors::get_kana`] dispatcher
     /// just delegates here for the counter arm.
     pub fn get_kana(&self) -> String {
+        // Not in ichiran: a decimal is read the plain way, never with a
+        // counter's own reading of its integer part (2.5人 is not ふたり).
+        let kani_decimal = matches!(self.base().kani_number, Some(KaniNumberForm::Decimal { .. }));
+        // Not in ichiran: 110番, the police number, is ひゃくとおばん.
+        let kani_police_number = self.base().kani_number.is_some()
+            && self.base().number == 110
+            && self.base().text == "番";
         let primary = match self {
+            Counter::NumberText(c) => Some(c.get_kana()),
+            _ if kani_decimal => None,
+            _ if kani_police_number => Some("ひゃくとおばん".to_string()),
             Counter::Tsu(c) => c.get_kana(),
             Counter::Hifumi(c) => c.get_kana(),
             Counter::DaysKun(c) => c.get_kana(),
             Counter::People(c) => c.get_kana(),
             Counter::Age(c) => c.get_kana(),
-            Counter::NumberText(c) => Some(c.get_kana()),
             // Counter::Base / DaysOn / Halfhour / Months / Wari —
             // no specialized override; primary IS the base body.
             _ => None,
@@ -486,6 +566,8 @@ impl CounterDaysKun {
             7 => "なのか".to_string(),
             8 => "ようか".to_string(),
             9 => "ここのか".to_string(),
+            // Not in ichiran: とおか, as JMdict writes 十日.
+            10 if self.0.kani_number.is_some() => "とおか".to_string(),
             10 => "とうか".to_string(),
             14 => "じゅうよっか".to_string(),
             20 => "はつか".to_string(),

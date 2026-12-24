@@ -1,4 +1,6 @@
-use crate::dict::grammar::segfilter::{penalty_semi_final, penalty_short};
+use crate::dict::grammar::segfilter::{
+    kani_penalty_mo_before_no, kani_penalty_noun_before_sobakara, penalty_semi_final, penalty_short,
+};
 use crate::dict::grammar::synergy::{
     def_generic_synergy_body, filter_in_seq_set, filter_is_pos, DefGenericSynergyOpts, Synergy,
     SYNERGY_LIST,
@@ -14,7 +16,12 @@ use std::sync::Arc;
 /// scoring.
 pub type Penalty = fn(&KaniLiteSegmentList, &KaniLiteSegmentList) -> Option<Synergy>;
 
-pub static PENALTY_LIST: &[Penalty] = &[penalty_semi_final, penalty_short];
+pub static PENALTY_LIST: &[Penalty] = &[
+    penalty_semi_final,
+    penalty_short,
+    kani_penalty_mo_before_no,         // not in ichiran
+    kani_penalty_noun_before_sobakara, // not in ichiran
+];
 
 /// Port of `ichiran/dict:synergy-no-toori` (`dict-grammar.lisp:944`).
 ///

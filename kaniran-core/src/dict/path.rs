@@ -1,5 +1,6 @@
 use crate::characters::char_class::{consecutive_char_groups, CharClass};
 use crate::characters::kanji::sequential_kanji_positions;
+use crate::characters::kani_number_tokens::kani_number_groups;
 use crate::conn::kani_context::KaniranContext;
 use crate::dict::accessors::{get_segment_score, KaniSegmentScoreArg};
 use crate::dict::counters::dispatchers::find_counter;
@@ -9,13 +10,20 @@ use crate::dict::grammar::segfilter::{apply_segfilters, get_penalties};
 use crate::dict::kani_katakana_fallback::{
     kani_katakana_fallback_allowed, kani_katakana_word_has_hiragana_entry,
 };
+use crate::dict::kani_day_counters::kani_order_day_counters;
 use crate::dict::kani_seg_split_enum::KaniSegSplitEnum;
+use crate::dict::kani_counter_after_number::kani_word_fits_after_number;
+use crate::dict::kani_entry_context::kani_entry_fits_context;
 use crate::dict::kani_stretched_word::{kani_stretched_end_words, kani_stretched_word_proxies};
 use crate::dict::grammar::suffix::resolve::{find_word_suffix, get_suffix_map};
 use crate::dict::grammar::synergy::Synergy;
 use crate::dict::kani_lite_segment_list::KaniLiteSegmentList;
 use crate::dict::kani_katakana_whole_word::kani_keep_katakana_words_whole;
+use crate::dict::kani_kana_pieces::{kani_common_kana_verb_spans, kani_n_suffix_starts};
+use crate::dict::kani_kanji_affixes::{kani_cull_keeping_affixes, kani_is_kanji_affix};
+use crate::dict::kani_two_kanji_word::kani_keep_two_kanji_words_whole;
 use crate::dict::kani_unknown_katakana_run::kani_keep_unknown_katakana_runs_whole;
+use crate::dict::kani_word_bonus::kani_word_bonus;
 use crate::dict::kani_word_cover::KaniWordCover;
 use crate::dict::kani_lite_top_array::{
     kani_lite_get_array, kani_lite_register_item, KaniLiteTopArray,
@@ -254,7 +262,13 @@ pub fn join_substring_words_star_(
     let sticky = find_sticky_positions(str);
     let substring_hash = Arc::new(find_substring_words(ctx, str, &sticky)?);
     let katakana_groups = consecutive_char_groups(CharClass::Katakana, str, 0, length);
-    let number_groups = consecutive_char_groups(CharClass::Number, str, 0, length);
+    // Not in ichiran: a number with a thousands comma or a decimal point is
+    // one number (1,000円, 2.5倍).
+    let number_groups = if ctx.kani_match_ichiran {
+        consecutive_char_groups(CharClass::Number, str, 0, length)
+    } else {
+        kani_number_groups(str)
+    };
     // (get-suffix-map str) returns triples borrowing str / ctx.suffix_cache;
     // *suffix-map-temp* owns its data, so materialize owned triples once.
     let suffix_map: Arc<SuffixMapTemp> = Arc::new(
@@ -353,6 +367,14 @@ pub fn join_substring_words_star_(
                 .with_suffix_next_end(Some(end as i32))
                 .with_substring_hash(Arc::clone(&substring_hash));
             let mut words = find_word_full(&ctx2, part, as_hiragana, counter)?;
+            // Not in ichiran: 1日's tied readings in the order its context gives.
+            if counter.is_some() && !ctx.kani_match_ichiran {
+                kani_order_day_counters(
+                    &mut words,
+                    &str[..byte_offsets[start]],
+                    &str[byte_offsets[end]..],
+                );
+            }
             // Not in ichiran: a stretch of the text with ー that the dictionary
             // does not list as written is the word before a final ー
             // (持ってますー) or a word looked up without the mark and with a
@@ -445,9 +467,21 @@ pub fn join_substring_words(
     // dict.lisp:1116 — (alexandria:ends-with #\ー str)
     let ends_with_lw = str.ends_with('ー');
 
+    // not in ichiran: read by kaniran's own rules below
+    let characters: Vec<char> = str.chars().collect();
+
     let mut sls: Vec<SegmentList> = Vec::new();
     // for (start end segments) in result
     for (start, end, segments) in result {
+        // Not in ichiran: an entry whose meaning does not fit the text around
+        // it is dropped (すると inside a clause), and so is a word that takes
+        // the counter of the number before it (1 + 日中).
+        if !ctx.kani_match_ichiran
+            && !(kani_entry_fits_context(&characters, start, end)
+                && kani_word_fits_after_number(&characters, start, end))
+        {
+            continue;
+        }
         // dict.lisp:1118 — (mapcar (lambda (n) (- n start))
         //   (intersection (list start end) kanji-break))
         // SBCL conses each match onto the front, so the intersection of
@@ -472,14 +506,25 @@ pub fn join_substring_words(
             //   (and ends-with-lw (= (segment-end segment) (1- (length str)))))
             let final_ = segment.end == length || (ends_with_lw && segment.end == length - 1);
             gen_score(ctx, &mut segment, final_, &kb)?;
+            // Not in ichiran: もと, とおり and the like, and 土 (ど) alone.
+            if !ctx.kani_match_ichiran {
+                segment.score = segment.score.map(|score| score + kani_word_bonus(&characters, &segment));
+            }
             if segment.score.expect("gen-score populates segment.score") >= SCORE_CUTOFF {
                 sl.push(segment);
             }
         }
         // when sl collect (make-segment-list :segments (cull-segments sl) ...)
         if !sl.is_empty() {
+            // Not in ichiran: 港 (こう) and other one-kanji suffixes stay
+            // beside 港 (みなと).
+            let culled = if ctx.kani_match_ichiran {
+                cull_segments(sl)
+            } else {
+                kani_cull_keeping_affixes(sl)
+            };
             sls.push(SegmentList {
-                segments: cull_segments(sl).into_iter().map(Arc::new).collect(),
+                segments: culled.into_iter().map(Arc::new).collect(),
                 start,
                 end,
                 top: None,
@@ -488,11 +533,22 @@ pub fn join_substring_words(
         }
     }
     // Not in ichiran, and off under the match_ichiran setting: a katakana
-    // run that is itself a word is not cut up, and a katakana run with an
-    // unread piece is one unknown word.
+    // run that is itself a word is not cut up, a katakana run with an
+    // unread piece is one unknown word, and a one-kanji word does not cut a
+    // two-kanji word (経済学 + 科 against 経済 + 学科).
     if !ctx.kani_match_ichiran {
         kani_keep_katakana_words_whole(str, &mut sls);
         kani_keep_unknown_katakana_runs_whole(str, &mut sls);
+        kani_keep_two_kanji_words_whole(
+            str,
+            &mut sls,
+            |list| list.segments.iter().any(|segment| kani_is_kanji_affix(segment)),
+            |list| {
+                list.segments
+                    .iter()
+                    .any(|segment| segment.info.as_ref().is_some_and(|info| info.common.is_some()))
+            },
+        );
     }
     Ok(sls)
 }
@@ -681,14 +737,19 @@ pub fn find_best_path(
 
     // Build lite sidecars; the per-list top-arrays live in a parallel
     // Vec to keep mutation simple in the inner loop.
-    // Not in ichiran: lets the segfilters tell unknown text from skipped
-    // words, and carries the match_ichiran setting to the segfilters and
+    // Not in ichiran: tells the segfilters and synergies which words the
+    // chunk has, and carries the match_ichiran setting to them and the
     // penalties.
     let word_cover = (!ctx.kani_match_ichiran).then(|| {
-        Arc::new(KaniWordCover::new(
-            segment_lists.iter().map(|sl| (sl.start, sl.end)),
-            str_length,
-        ))
+        let scored_spans = segment_lists.iter().map(|sl| {
+            let top_score = sl.segments.iter().filter_map(|segment| segment.score).max();
+            (sl.start, sl.end, top_score.unwrap_or(0))
+        });
+        Arc::new(
+            KaniWordCover::new_scored(scored_spans, str_length)
+                .with_common_kana_verbs(kani_common_kana_verb_spans(segment_lists))
+                .with_n_suffix_starts(kani_n_suffix_starts(segment_lists)),
+        )
     });
     let lite_lists: Vec<Arc<KaniLiteSegmentList>> = segment_lists
         .iter()

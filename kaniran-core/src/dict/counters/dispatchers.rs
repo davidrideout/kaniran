@@ -15,6 +15,7 @@ use crate::dict::dao::KanaText;
 use crate::dict::grammar::suffix::kani_suffix_kind::SuffixKind;
 use crate::dict::dao::KanjiText;
 use crate::numbers::constants::{DIGIT_TO_KANA, POWER_TO_KANA};
+use crate::numbers::kani_number_reading::{kani_number_parts, KaniNumberForm};
 use std::collections::{HashMap, HashSet};
 
 /// Port of `ichiran/dict:*counter-cache*` (`dict-counters.lisp:221`).
@@ -45,7 +46,10 @@ pub fn build_counter_cache(ctx: &KaniranContext) -> Result<CounterCache, crate::
     for seq in seqs {
         let (kanji, kana) = &readings[seq];
         if let Some(special_fn) = specials.get(seq) {
-            for entry in special_fn(kanji, kana) {
+            for mut entry in special_fn(kanji, kana) {
+                if !ctx.kani_match_ichiran {
+                    kani_extra_accepts(*seq, &mut entry);
+                }
                 add_args(&mut cache, entry);
             }
         } else {
@@ -87,6 +91,17 @@ pub fn build_counter_cache(ctx: &KaniranContext) -> Result<CounterCache, crate::
     }
 
     Ok(cache)
+}
+
+/// JMdict entry of 日 read にち (counter-days-on).
+const KANI_DAYS_ON_SEQ: i32 = 2083100;
+
+/// Not in ichiran: 日 read にち takes 間, as 日 read か does (11日間
+/// じゅういちにちかん, 30日間 さんじゅうにちかん).
+fn kani_extra_accepts(seq: i32, entry: &mut CounterArgs) {
+    if seq == KANI_DAYS_ON_SEQ && entry.accepts.is_empty() {
+        entry.accepts = vec![SuffixKind::Kan];
+    }
 }
 
 fn add_default_entries(
@@ -473,14 +488,110 @@ pub fn find_counter(
     let Some(args_list) = counter_cache(ctx).get(counter) else {
         return Vec::new();
     };
+    // Not in ichiran: thousands commas, decimals, a leading zero, times and
+    // dates (bare only: 21:00 takes no counter).
+    let mut kani_parts = (!ctx.kani_match_ichiran).then(|| kani_number_parts(number, counter.is_empty()));
+    if let Some((_, form)) = kani_parts.as_mut() {
+        if matches!(form, KaniNumberForm::Time { .. } | KaniNumberForm::Date { .. }) {
+            match kani_spoken_reading(ctx, form).filter(|_| counter.is_empty()) {
+                Some(reading) => *form = KaniNumberForm::Spoken(reading),
+                None => return Vec::new(),
+            }
+        }
+    }
     let mut out = Vec::with_capacity(args_list.len());
     for args in args_list {
-        match Counter::new(args, number) {
-            Ok(c) if verify(&c, unique) => out.push(c),
+        let made = match &kani_parts {
+            None => Counter::new(args, number),
+            Some((integer_text, form)) => Counter::kani_new(args, number, integer_text, form.clone()),
+        };
+        match made {
+            Ok(c) if kani_verify(&c, unique) => out.push(c),
             _ => {}
         }
     }
     out
+}
+
+/// Not in ichiran: the reading of a time or a date, each part read with
+/// its counter: 21:30 → 21時 + 30分 にじゅういちじさんじゅっぷん (minutes 00
+/// unread: 21:00 にじゅういちじ); 2010/07/27 → 2010年 + 7月 (がつ) + 27日 (か
+/// before にち) にせんじゅうねんしちがつにじゅうしちにち. `None` when a part
+/// has no reading.
+fn kani_spoken_reading(ctx: &KaniranContext, form: &KaniNumberForm) -> Option<String> {
+    let reading = |number: &str, counter: &str, pick: fn(&Counter) -> bool| -> Option<String> {
+        let found = find_counter(ctx, number.trim_start_matches(['0', '０']), counter, None);
+        found.iter().find(|candidate| pick(candidate)).map(Counter::get_kana)
+    };
+    let plain = |candidate: &Counter| matches!(candidate, Counter::Base(_));
+    match form {
+        KaniNumberForm::Time { hour, minute, second } => {
+            let hour = if hour.trim_start_matches(['0', '０']).is_empty() { "0" } else { hour };
+            let mut spoken = reading(hour, "時", plain)?;
+            for (part, counter) in [(Some(minute), "分"), (second.as_ref(), "秒")] {
+                let Some(part) = part else { continue };
+                if part.trim_start_matches(['0', '０']).is_empty() {
+                    continue;
+                }
+                let pick: fn(&Counter) -> bool = if counter == "分" {
+                    |candidate| matches!(candidate, Counter::Base(_)) && candidate.get_kana().ends_with(['ん'])
+                } else {
+                    |candidate| matches!(candidate, Counter::Base(_))
+                };
+                spoken.push_str(&reading(part, counter, pick)?);
+            }
+            Some(spoken)
+        }
+        KaniNumberForm::Date { year, month, day } => {
+            let year_kana = reading(year, "年", |candidate| candidate.get_kana().ends_with("ねん"))?;
+            let month_kana = reading(month, "月", |candidate| matches!(candidate, Counter::Months(_)))?;
+            let day_kana = reading(day, "日", |candidate| matches!(candidate, Counter::DaysKun(_)))
+                .or_else(|| reading(day, "日", |candidate| matches!(candidate, Counter::DaysOn(_))))?;
+            Some(format!("{year_kana}{month_kana}{day_kana}"))
+        }
+        _ => None,
+    }
+}
+
+/// [`verify`], and [`kani_counter_allowed`] for a number kaniran reads its
+/// own way. Not in ichiran:
+///
+/// - 日 read にち takes any decimal (2.5日 にてんごにち), where a whole
+///   number has to be 1 or above 10;
+/// - 30日 is not みそか (written with digits it is さんじゅうにち);
+/// - 1日 with 間 or 目 is not ついたち (1日間 いちにちかん, 1日目 いちにちめ).
+fn kani_verify(counter: &Counter, unique: bool) -> bool {
+    let base = counter.base();
+    let decimal = matches!(base.kani_number, Some(KaniNumberForm::Decimal { .. }));
+    let verified = match counter {
+        Counter::DaysOn(days) if decimal => days.0.verify(unique),
+        Counter::DaysKun(_) if base.kani_number.is_some() && base.number == 30 => false,
+        Counter::DaysKun(_) if base.kani_number.is_some() && base.number == 1 && base.suffix.is_some() => false,
+        _ => verify(counter, unique),
+    };
+    verified && kani_counter_allowed(counter)
+}
+
+/// Not in ichiran: a decimal counts with a counter read the plain way, or
+/// with one whose own readings are for small whole numbers only, which a
+/// decimal does not take (2.5万人 にてんごまんにん, not ふたり); not with
+/// days read the kun way (ふつか), months, つ, a list of allowed numbers,
+/// or 目 (1.5回目).
+fn kani_counter_allowed(counter: &Counter) -> bool {
+    let base = counter.base();
+    if !matches!(base.kani_number, Some(KaniNumberForm::Decimal { .. })) {
+        return true;
+    }
+    matches!(
+        counter,
+        Counter::Base(_)
+            | Counter::NumberText(_)
+            | Counter::DaysOn(_)
+            | Counter::People(_)
+            | Counter::Age(_)
+            | Counter::Hifumi(_)
+    ) && base.allowed.is_empty()
+        && !base.ordinalp
 }
 
 /// Port of `ichiran/dict:get-counter-ids` (`dict-counters.lisp:283`).

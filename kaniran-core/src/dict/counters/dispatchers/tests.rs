@@ -26,6 +26,7 @@ fn make_counter(digit_opts: Vec<DigitOptEntry>, foreign: bool) -> Counter {
         common: Common::Inherit,
         allowed: Vec::new(),
         foreign,
+        kani_number: None,
     })
 }
 
@@ -179,10 +180,6 @@ fn tied_counters_come_in_ichiran_s_order() {
         ("次の除湿機(2品番)が対象となります", &[("2品", &[(2648780, "にひん"), (1583470, "ふたしな")])]),
         ("- ニンニク 1/2片", &[("2片", &[(2452360, "ふたひら"), (2452350, "にへん")])]),
         // counter + 目: the other way round
-        ("術後14日目以降", &[(
-            "14日目",
-            &[(2083100, "じゅう\u{200b}よんにちめ"), (2083110, "じゅうよっかめ")],
-        )]),
         ("主要三品目", &[("三品目", &[(1583470, "みしなめ"), (2648780, "さんぴんめ")])]),
         // one entry, two readings: not decided by the cache order
         ("彼は新しい手袋を1組買った。", &[("1組", &[(1397450, "いちくみ"), (1397450, "ひとくみ")])]),

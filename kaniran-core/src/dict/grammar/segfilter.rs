@@ -1,10 +1,14 @@
 use crate::dict::errata::{semi_final_prt, KANI_FINAL_PRT};
 use crate::dict::kani_stretched_word::kani_stretched_source_text;
+use crate::dict::kani_kana_pieces::{
+    kani_kana_pieces_may_fire, kani_segfilter_n_after_noun,
+    kani_segfilter_particle_inside_kana_verb, kani_segfilter_particle_quote,
+};
 use crate::dict::grammar::penalty::{
     def_generic_penalty_body, filter_short_kana, DefGenericPenaltyOpts, PENALTY_LIST,
 };
 use crate::dict::grammar::synergy::{
-    filter_in_seq_set, filter_in_seq_set_simple, filter_is_compound_end,
+    filter_in_seq_set, filter_is_noun, filter_in_seq_set_simple, filter_is_compound_end,
     filter_is_compound_end_text, filter_is_conjugation, Synergy, NOUN_PARTICLES,
 };
 use crate::dict::kani_lite_segment::{KaniLiteSegment, POS_NOUN};
@@ -65,6 +69,57 @@ pub fn penalty_semi_final(l: &KaniLiteSegmentList, r: &KaniLiteSegmentList) -> O
     )
 }
 
+/// Not in ichiran. Penalty (-60) for the particle も before a word that
+/// starts with の, or before って: 引き締めるものです is もの + です, 過半数を
+/// もって has もって. Off under the `match_ichiran` setting.
+pub fn kani_penalty_mo_before_no(l: &KaniLiteSegmentList, r: &KaniLiteSegmentList) -> Option<Synergy> {
+    if l.kani_match_ichiran {
+        return None;
+    }
+    let particle_mo = filter_in_seq_set(&[2028940]);
+    def_generic_penalty_body(
+        l,
+        r,
+        |sl| sl.segments.iter().any(|segment| particle_mo(segment) && segment.text.as_ref() == "も"),
+        |sl| {
+            sl.segments.first().is_some_and(|segment| {
+                segment.text.starts_with('の') || segment.text.as_ref() == "って"
+            })
+        },
+        &DefGenericPenaltyOpts {
+            serial: true,
+            description: "mo before no",
+            score: -60,
+            connector: " ",
+        },
+    )
+}
+
+/// Not in ichiran. Penalty (-40) for the expression 側から (そばから "as soon
+/// as", 2128130) after a noun, where 側 is がわ: 処理系側から. Off under the
+/// `match_ichiran` setting.
+pub fn kani_penalty_noun_before_sobakara(
+    l: &KaniLiteSegmentList,
+    r: &KaniLiteSegmentList,
+) -> Option<Synergy> {
+    if l.kani_match_ichiran {
+        return None;
+    }
+    let sobakara = filter_in_seq_set(&[2128130]);
+    def_generic_penalty_body(
+        l,
+        r,
+        |sl| sl.segments.iter().any(filter_is_noun),
+        |sl| sl.segments.iter().any(&sobakara),
+        &DefGenericPenaltyOpts {
+            serial: true,
+            description: "noun before sobakara",
+            score: -40,
+            connector: " ",
+        },
+    )
+}
+
 /// Port of `ichiran/dict:*segfilter-list*` (`dict-grammar.lisp:1024`).
 ///
 /// Registry of segfilter functions applied to adjacent segment pairs.
@@ -97,6 +152,12 @@ pub static SEGFILTER_LIST: &[SegFilter] = &[
     kani_segfilter_mono_particle, // not in ichiran
     kani_segfilter_short_long_vowel_word, // not in ichiran
     kani_segfilter_rashii_tail, // not in ichiran
+    kani_segfilter_time_sueni, // not in ichiran
+    kani_segfilter_hai_iu, // not in ichiran
+    kani_segfilter_mo_nodesu, // not in ichiran
+    kani_segfilter_particle_quote, // not in ichiran
+    kani_segfilter_particle_inside_kana_verb, // not in ichiran
+    kani_segfilter_n_after_noun, // not in ichiran
 ];
 
 /// Port of `ichiran/dict:get-penalties` (`dict-grammar.lisp:1011-1016`).
@@ -561,13 +622,21 @@ pub fn segfilter_dashi(
     seg_left: Option<&Arc<KaniLiteSegmentList>>,
     seg_right: &Arc<KaniLiteSegmentList>,
 ) -> Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>> {
+    // not in ichiran, unless match_ichiran is set: the たり form of だ takes
+    // する (だったり + する, not だった + 利する)
+    let match_ichiran = seg_right.kani_match_ichiran;
     kani_must_not_follow_body(
         seg_left,
         seg_right,
-        filter_left,
+        |segment| filter_left(segment) || (!match_ichiran && kani_is_tari_form(segment)),
         filter_in_seq_set(SURU_SETE_SEQS),
         true,
     )
+}
+
+/// A word ending in たり or だり: だったり, ではなかったり.
+fn kani_is_tari_form(segment: &Arc<KaniLiteSegment>) -> bool {
+    segment.text.ends_with("たり") || segment.text.ends_with("だり")
 }
 
 /// Port of `ichiran/dict:segfilter-dekiru` (`dict-grammar.lisp:1150`).
@@ -624,6 +693,8 @@ fn segfilter_trigger_seqs() -> &'static [i32] {
             AUX_VERBS,
             KANI_MONO_NO_SEQS,
             KANI_MONO_PARTICLE_SEQS,
+            KANI_TIME_SUENI_SEQS,
+            KANI_NODESU_SEQS,
         ] {
             seqs.extend_from_slice(set);
         }
@@ -652,11 +723,12 @@ fn seg_right_may_fire(seg_right: &KaniLiteSegmentList) -> bool {
             || segment.text.starts_with(KU_CHAR)
             || kani_is_short_long_vowel_word(segment)
             || kani_is_rashii_tail(segment)
+            || kani_starts_like_iu(segment)
             || segment
                 .compound_end_text
                 .as_deref()
                 .is_some_and(|end| BADEND_TEXTS.contains(&end))
-    })
+    }) || kani_kana_pieces_may_fire(seg_right)
 }
 
 /// Port of `ichiran/dict:apply-segfilters` (`dict-grammar.lisp:1170`).
@@ -750,6 +822,88 @@ pub fn segfilter_mononi(
 }
 
 const KANI_MONO_NO_SEQS: &[i32] = &[2029030];
+
+/// Not in ichiran. The expression 末に (すえに "after", 1525280) does not
+/// follow a word ending in 年, 月, 代, 週, 期 or 紀: 11月末に and 古代末に are
+/// 末 (まつ) + に; 熟考の末に stays. Off under the `match_ichiran` setting.
+pub fn kani_segfilter_time_sueni(
+    seg_left: Option<&Arc<KaniLiteSegmentList>>,
+    seg_right: &Arc<KaniLiteSegmentList>,
+) -> Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>> {
+    if seg_right.kani_match_ichiran {
+        return None;
+    }
+    def_segfilter_must_follow_body(
+        seg_left,
+        seg_right,
+        |segment| {
+            !segment
+                .text
+                .chars()
+                .last()
+                .is_some_and(|last| "年月代週期紀".contains(last))
+        },
+        filter_in_seq_set(KANI_TIME_SUENI_SEQS),
+        true,
+    )
+}
+
+/// Not in ichiran. A word starting with い or っ does not follow はい "yes"
+/// or とい "question": とはいっても is とは + いっても, 天使はいいました is は +
+/// いいました. Off under the `match_ichiran` setting.
+pub fn kani_segfilter_hai_iu(
+    seg_left: Option<&Arc<KaniLiteSegmentList>>,
+    seg_right: &Arc<KaniLiteSegmentList>,
+) -> Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>> {
+    if seg_right.kani_match_ichiran
+        || !seg_left.is_some_and(|left| left.end == seg_right.start)
+    {
+        return None;
+    }
+    def_segfilter_must_follow_body(
+        seg_left,
+        seg_right,
+        |segment| {
+            let left_text: &str = &segment.text;
+            left_text != "はい" && left_text != "とい"
+        },
+        kani_starts_like_iu,
+        true,
+    )
+}
+
+/// True for a word starting with い or っ: the right side of
+/// [`kani_segfilter_hai_iu`].
+fn kani_starts_like_iu(segment: &Arc<KaniLiteSegment>) -> bool {
+    segment.text.starts_with('い') || segment.text.starts_with('っ')
+}
+
+/// 末に (すえに) of [`kani_segfilter_time_sueni`].
+const KANI_TIME_SUENI_SEQS: &[i32] = &[1525280];
+
+/// のです (2087820) and its forms, of [`kani_segfilter_mo_nodesu`].
+const KANI_NODESU_SEQS: &[i32] = &[2087820];
+
+/// Not in ichiran. のです does not follow the particle も: 製造されたものです
+/// is もの + です. Off under the `match_ichiran` setting.
+pub fn kani_segfilter_mo_nodesu(
+    seg_left: Option<&Arc<KaniLiteSegmentList>>,
+    seg_right: &Arc<KaniLiteSegmentList>,
+) -> Option<Vec<(Option<Arc<KaniLiteSegmentList>>, Arc<KaniLiteSegmentList>)>> {
+    if seg_right.kani_match_ichiran
+        || !seg_left.is_some_and(|left| left.end == seg_right.start)
+    {
+        return None;
+    }
+    let particle_mo = filter_in_seq_set(&[2028940]);
+    def_segfilter_must_follow_body(
+        seg_left,
+        seg_right,
+        |segment| !(particle_mo(segment) && segment.text.as_ref() == "も"),
+        filter_in_seq_set(KANI_NODESU_SEQS),
+        true,
+    )
+}
 
 /// A noun that is neither a conjugated form nor a compound: 猫耳, 時代劇.
 fn kani_is_bare_noun(segment: &Arc<KaniLiteSegment>) -> bool {
