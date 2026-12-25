@@ -1164,3 +1164,59 @@ mod find_best_path {
         assert_eq!(result[0].1, -500);
     }
 }
+
+mod kani_seg_splits {
+    use crate::characters::char_class::SegmentKind;
+    use crate::characters::kani_number_tokens::kani_split_text;
+    use crate::dict::kani_number_tests::lite_lists;
+    use crate::dict::path::*;
+    use crate::test_support::{shared_ctx, shared_match_ichiran_ctx};
+
+    /// Tatoeba, gsd, kwdlc and game lines outside the labelled test set.
+    const SENTENCES: &[&str] = &[
+        "宇宙旅行はそのうち珍しくないものになるだろう。",
+        "彼女は彼の帽子を取ろうとした。",
+        "雨が降った後は植物がすくすく育つ。",
+        "大学卒業後の1982年に電通映画社に入社。",
+        "ダンスを見た後で君の好きなダンサーに投票だ。",
+        "それからね……城へもどるまえにもういっかいよっておくれよ！！",
+    ];
+
+    /// For every pair of words of the sentences whose right-hand list
+    /// [`seg_right_may_fire`] rules out, running all the filters gives the
+    /// pair back unchanged.
+    #[test]
+    fn filters_leave_every_pair_the_check_rules_out() {
+        for ctx in [shared_ctx(), shared_match_ichiran_ctx()] {
+            let (mut ruled_out, mut run) = (0, 0);
+            for sentence in SENTENCES {
+                for (kind, chunk) in kani_split_text(ctx.kani_match_ichiran, sentence) {
+                    if kind != SegmentKind::Word {
+                        continue;
+                    }
+                    let lists = lite_lists(&ctx, &chunk);
+                    for right in &lists {
+                        if seg_right_may_fire(right) {
+                            run += 1;
+                            continue;
+                        }
+                        for left in lists.iter().filter(|left| left.end <= right.start) {
+                            ruled_out += 1;
+                            let splits = kani_run_segfilters(Some(left), right);
+                            assert_eq!(splits.len(), 1, "{chunk}");
+                            let (split_left, split_right) = &splits[0];
+                            assert!(Arc::ptr_eq(split_left.as_ref().expect("left list"), left), "{chunk}");
+                            assert!(Arc::ptr_eq(split_right, right), "{chunk}");
+                            assert_eq!(
+                                format!("{:?}", kani_seg_splits(left, right, false)),
+                                format!("{:?}", kani_seg_splits(left, right, true)),
+                                "{chunk}"
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(ruled_out > 0 && run > 0, "{ruled_out} pairs ruled out, {run} lists not");
+        }
+    }
+}

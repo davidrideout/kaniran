@@ -266,6 +266,12 @@ const KANI_YOUNI_SHITE_FOLLOWERS: &[&str] = &[
     "おき", "おい", "置", "ね", "よ", "な",
 ];
 
+/// True when `word` is `text`, or starts with it when `prefix` is set.
+fn kani_word_matches(word: &[char], text: &str, prefix: bool) -> bool {
+    let mut characters = word.iter();
+    text.chars().all(|expected| characters.next() == Some(&expected)) && (prefix || characters.next().is_none())
+}
+
 /// True when `after` starts with one of `stems`.
 fn kani_starts_with_any(after: &[char], stems: &[&str]) -> bool {
     stems.iter().any(|stem| {
@@ -768,21 +774,12 @@ pub(crate) fn kani_entry_fits_context(characters: &[char], start: usize, end: us
         return true;
     };
     for rule in KANI_ENTRY_CONTEXT_RULES {
-        let text_matches = if rule.prefix {
-            word.len() >= rule.text.chars().count()
-                && rule.text.chars().zip(word).all(|(expected, actual)| expected == *actual)
-        } else {
-            rule.text.chars().eq(word.iter().copied())
-        };
-        if text_matches && !(rule.fits)(before, after) {
+        if kani_word_matches(word, rule.text, rule.prefix) && !(rule.fits)(before, after) {
             return false;
         }
     }
     for rule in KANI_ENTRY_FORM_RULES {
-        let text_matches = rule.prefixes.iter().any(|prefix| {
-            word.len() >= prefix.chars().count() && prefix.chars().zip(word).all(|(expected, actual)| expected == *actual)
-        });
-        if text_matches && !(rule.fits)(before, word, after) {
+        if rule.prefixes.iter().any(|prefix| kani_word_matches(word, prefix, true)) && !(rule.fits)(before, word, after) {
             return false;
         }
     }
@@ -799,6 +796,22 @@ mod tests {
         let byte = chunk.find(word).expect("word in chunk");
         let start = chunk[..byte].chars().count();
         kani_entry_fits_context(&characters, start, start + word.chars().count())
+    }
+
+    #[test]
+    fn a_rule_takes_a_whole_word_or_its_start() {
+        for (word, text, prefix, expected) in [
+            ("とも", "とも", false, true),
+            ("ともに", "とも", false, false),
+            ("と", "とも", false, false),
+            ("帽子を取ろうとした", "帽子を取", true, true),
+            ("帽子を取", "帽子を取", true, true),
+            ("帽子", "帽子を取", true, false),
+            ("新しい", "帽子を取", true, false),
+        ] {
+            let characters: Vec<char> = word.chars().collect();
+            assert_eq!(kani_word_matches(&characters, text, prefix), expected, "{word} against {text}");
+        }
     }
 
     #[test]

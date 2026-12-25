@@ -80,6 +80,12 @@ fn kani_chunk_scanner() -> &'static Regex {
     })
 }
 
+/// [`kani_chunk_scanner`] for text without a digit.
+fn kani_word_run_scanner() -> &'static Regex {
+    static SCANNER: OnceLock<Regex> = OnceLock::new();
+    SCANNER.get_or_init(|| Regex::new(&format!("(?:{WORD_REGEX})+")).expect("word run regex compiles"))
+}
+
 /// `text` with a full-width comma written `,` where it is a thousands comma
 /// (a digit before it, exactly three digits after it), a full-width full
 /// stop written `.` between two digits, and a full-width colon written `:`
@@ -149,7 +155,8 @@ pub fn kani_split_text(match_ichiran: bool, text: &str) -> Vec<(SegmentKind, Str
 pub fn kani_basic_split(text: &str) -> Vec<(SegmentKind, String)> {
     let mut pieces = Vec::new();
     let mut last = 0;
-    for found in kani_chunk_scanner().find_iter(text) {
+    let scanner = if text.contains(kani_is_digit) { kani_chunk_scanner() } else { kani_word_run_scanner() };
+    for found in scanner.find_iter(text) {
         let found = found.expect("chunk regex iteration");
         if found.start() > last {
             pieces.push((SegmentKind::Misc, text[last..found.start()].to_string()));
@@ -166,6 +173,10 @@ pub fn kani_basic_split(text: &str) -> Vec<(SegmentKind, String)> {
 /// Character spans `(start, end)` of the numbers in `text` that hold a
 /// mark: `"約1,000円と2.5倍"` → `[(1, 6), (8, 11)]`.
 pub fn kani_marked_number_spans(text: &str) -> Vec<(usize, usize)> {
+    let is_mark = |character: char| KANI_NUMBER_MARKS.contains(character);
+    if !text.contains(kani_is_digit) || !text.contains(is_mark) {
+        return Vec::new();
+    }
     kani_well_formed_scanner()
         .find_iter(text)
         .map(|found| found.expect("number regex iteration"))
@@ -294,6 +305,46 @@ mod tests {
             kani_basic_split("1)パスタ"),
             pieces(&[(Word, "1"), (Misc, ")"), (Word, "パスタ")])
         );
+    }
+
+    /// Both scanners cut text without a digit the same way.
+    #[test]
+    fn text_without_a_digit_is_cut_into_word_runs() {
+        assert_eq!(
+            kani_basic_split("森に行き 友だちを売る..."),
+            pieces(&[(Word, "森に行き"), (Misc, " "), (Word, "友だちを売る"), (Misc, "...")])
+        );
+        assert_eq!(
+            kani_basic_split("(Portal:アジア / プロジェクト:アジア)"),
+            pieces(&[
+                (Misc, "(Portal:"),
+                (Word, "アジア"),
+                (Misc, " / "),
+                (Word, "プロジェクト"),
+                (Misc, ":"),
+                (Word, "アジア"),
+                (Misc, ")"),
+            ])
+        );
+        for text in ["森に行き 友だちを売る...", "- 中山マサ代：立石凉子", "Author:mugumogu", "当然、途中何箇所かで泊る。"] {
+            let spans = |scanner: &Regex| -> Vec<(usize, usize)> {
+                scanner.find_iter(text).map(|found| found.expect("scan")).map(|found| (found.start(), found.end())).collect()
+            };
+            assert_eq!(spans(kani_word_run_scanner()), spans(kani_chunk_scanner()), "{text}");
+        }
+    }
+
+    #[test]
+    fn marked_numbers_need_a_digit_and_a_mark() {
+        for (text, expected) in [
+            ("-そんなことない", vec![]),
+            ("2016年12月15日発売。", vec![]),
+            ("定員は２４名", vec![]),
+            ("税込み8,400円で販売していた。", vec![(3, 8)]),
+            ("山頂までの距離は、4.8kmである。", vec![(9, 12)]),
+        ] {
+            assert_eq!(kani_marked_number_spans(text), expected, "{text}");
+        }
     }
 
     #[test]

@@ -174,6 +174,9 @@ pub fn kani_synergy_noun_kanji_suffix(
         return vec![];
     }
     let is_suffix = filter_in_seq_set(KANI_KANJI_SUFFIX_SEQS);
+    if !r.segments.iter().any(&is_suffix) || !l.segments.iter().any(kani_is_plain_written_noun) {
+        return vec![];
+    }
     let score = kani_top_score(l, |_| true).zip(kani_top_score(r, &is_suffix)).map(|(noun, suffix)| noun + suffix);
     if kani_has_better_cut(l, r, l.start + 2..l.end, score) {
         return vec![];
@@ -217,6 +220,9 @@ pub fn kani_synergy_kanji_prefix_noun(
         return vec![];
     }
     let is_prefix = filter_in_seq_set(KANI_KANJI_PREFIX_SEQS);
+    if r.end - r.start < 2 || !l.segments.iter().any(&is_prefix) {
+        return vec![];
+    }
     let score = kani_top_score(l, &is_prefix).zip(kani_top_score(r, |_| true)).map(|(prefix, noun)| prefix + noun);
     if kani_has_better_cut(l, r, r.start + 1..r.end, score) {
         return vec![];
@@ -237,4 +243,53 @@ pub fn kani_synergy_kanji_prefix_noun(
             score: 30,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dict::kani_number_tests::lite_lists;
+    use crate::test_support::shared_ctx;
+
+    /// The bonus `synergy` gives the words `left` and `right`, next to each
+    /// other in `chunk`; None when it does not fire.
+    fn bonus(synergy: crate::dict::grammar::synergy::SynergyFn, chunk: &str, left: &str, right: &str) -> Option<i32> {
+        let lists = lite_lists(&shared_ctx(), chunk);
+        let pair_start = chunk.find(&format!("{left}{right}")).expect("pair in chunk");
+        let start = chunk[..pair_start].chars().count();
+        let middle = start + left.chars().count();
+        let end = middle + right.chars().count();
+        let list_at = |from: usize, to: usize| {
+            lists.iter().find(|list| (list.start, list.end) == (from, to)).expect("word found in chunk")
+        };
+        let found = synergy(list_at(start, middle), list_at(middle, end));
+        assert!(found.len() <= 1);
+        found.first().map(|(_right, synergy, _left)| synergy.score)
+    }
+
+    #[test]
+    fn suffix_bonus_needs_a_noun_and_a_suffix() {
+        for (chunk, left, right, expected) in [
+            ("帰国後に日本人として初の物理学教授になった後に", "帰国", "後", Some(30)),
+            // 卒業後 is one dictionary word
+            ("大学卒業後の1982年に電通映画社に入社", "卒業", "後", None),
+            // が is no suffix; 降った is a verb form
+            ("雨が降った後は植物がすくすく育つ", "植物", "が", None),
+            ("雨が降った後は植物がすくすく育つ", "降った", "後", None),
+        ] {
+            assert_eq!(bonus(kani_synergy_noun_kanji_suffix, chunk, left, right), expected, "{left} + {right}");
+        }
+    }
+
+    #[test]
+    fn prefix_bonus_needs_a_prefix_and_a_longer_noun() {
+        for (chunk, left, right, expected) in [
+            ("アスタチン211は細胞殺傷性の高エネルギーの", "高", "エネルギー", Some(30)),
+            // 音 is one character; が is no prefix
+            ("高音楽器", "高", "音", None),
+            ("雨が降った後は植物がすくすく育つ", "が", "降った", None),
+        ] {
+            assert_eq!(bonus(kani_synergy_kanji_prefix_noun, chunk, left, right), expected, "{left} + {right}");
+        }
+    }
 }

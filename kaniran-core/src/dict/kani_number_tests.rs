@@ -6,9 +6,12 @@ use crate::conn::kani_context::KaniranContext;
 use crate::core::kani_romanize_method::KaniRomanizeMethod;
 use crate::core::methods::{hepburn_traditional, RomanizationMethod};
 use crate::core::romanize::{romanize_star_, RomanizeStarSegment};
+use crate::dict::kani_lite_segment_list::KaniLiteSegmentList;
+use crate::dict::path::{expand_segment_list, join_substring_words, kani_lite_segment_lists};
 use crate::dict::word_info_str::word_info_gloss_json;
 use crate::test_support::{shared_ctx, shared_match_ichiran_ctx};
 use serde_json::Value;
+use std::sync::Arc;
 
 /// The v1 word objects of the best path for `sentence` as the server
 /// renders it (Hepburn, so full-width digits are made ASCII), limit 5.
@@ -54,6 +57,15 @@ pub(crate) fn shown(word: &Value) -> String {
 /// The best path of `sentence` at limit 5, each word [`shown`].
 pub(crate) fn shown_path(ctx: &KaniranContext, sentence: &str) -> Vec<String> {
     best_path_words_with(ctx, sentence).iter().map(shown).collect()
+}
+
+/// The lists of the words found in `chunk`, as the path search takes them.
+pub(crate) fn lite_lists(ctx: &KaniranContext, chunk: &str) -> Vec<Arc<KaniLiteSegmentList>> {
+    let mut lists = join_substring_words(ctx, chunk).expect("join_substring_words");
+    for list in &mut lists {
+        expand_segment_list(ctx, list).expect("expand_segment_list");
+    }
+    kani_lite_segment_lists(ctx, &lists, chunk.chars().count())
 }
 
 /// Asserts the best path of each `(sentence, expected words)` under `ctx`.

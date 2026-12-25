@@ -44,6 +44,10 @@ pub fn kani_word_fits_after_number(characters: &[char], start: usize, end: usize
     if start == 0 || end > characters.len() || start >= end {
         return true;
     }
+    let digit_before = |distance: usize| start >= distance && kani_is_digit(characters[start - distance]);
+    if !digit_before(1) && !digit_before(2) {
+        return true;
+    }
     let word: String = characters[start..end].iter().collect();
     if kani_is_digit(characters[start - 1]) && KANI_WORDS_TAKING_THE_COUNTER.contains(&word.as_str()) {
         return false;

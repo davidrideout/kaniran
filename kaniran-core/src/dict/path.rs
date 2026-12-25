@@ -6,7 +6,7 @@ use crate::dict::accessors::{get_segment_score, KaniSegmentScoreArg};
 use crate::dict::counters::dispatchers::find_counter;
 use crate::dict::errata::{FORCE_KANJI_BREAK, NO_KANJI_BREAK};
 use crate::dict::grammar::penalty::get_synergies;
-use crate::dict::grammar::segfilter::{apply_segfilters, get_penalties};
+use crate::dict::grammar::segfilter::{apply_segfilters, get_penalties, kani_run_segfilters, seg_right_may_fire};
 use crate::dict::kani_katakana_fallback::{
     kani_katakana_fallback_allowed, kani_katakana_word_has_hiragana_entry,
 };
@@ -652,7 +652,23 @@ pub fn get_seg_splits(
     seg_right: &Arc<KaniLiteSegmentList>,
 ) -> SegSplits {
     // dict.lisp:1176 (let ((splits (apply-segfilters seg-left seg-right))))
-    let splits = apply_segfilters(Some(seg_left), seg_right);
+    kani_seg_splits(seg_left, seg_right, seg_right_may_fire(seg_right))
+}
+
+/// [`get_seg_splits`] with [`seg_right_may_fire`] of `seg_right` given as
+/// `segfilters_may_fire`. When it is false the pair stays as it is.
+fn kani_seg_splits(
+    seg_left: &Arc<KaniLiteSegmentList>,
+    seg_right: &Arc<KaniLiteSegmentList>,
+    segfilters_may_fire: bool,
+) -> SegSplits {
+    if !segfilters_may_fire {
+        let mut result: SegSplits = SmallVec::new();
+        result.push(get_penalties(seg_left, seg_right));
+        result.extend(get_synergies(seg_left, seg_right));
+        return result;
+    }
+    let splits = kani_run_segfilters(Some(seg_left), seg_right);
     // Most pairs yield exactly one split (the get-penalties result with
     // no synergies), so capacity 1 keeps the dominant case off the heap.
     let mut result: SegSplits = SmallVec::new();
@@ -720,6 +736,37 @@ pub fn expand_segment_list(
 /// [`crate::dict::grammar::synergy::Synergy`]s (inter-slice bonuses).
 const DEFAULT_LIMIT: usize = 5;
 
+/// The lite copy of each list of `segment_lists`, the lists of a chunk of
+/// `str_length` characters. Not in ichiran: each carries which words the
+/// chunk has, for the segfilters and synergies, and the `match_ichiran`
+/// setting, for them and the penalties.
+pub(crate) fn kani_lite_segment_lists(
+    ctx: &KaniranContext,
+    segment_lists: &[SegmentList],
+    str_length: usize,
+) -> Vec<Arc<KaniLiteSegmentList>> {
+    let word_cover = (!ctx.kani_match_ichiran).then(|| {
+        let scored_spans = segment_lists.iter().map(|sl| {
+            let top_score = sl.segments.iter().filter_map(|segment| segment.score).max();
+            (sl.start, sl.end, top_score.unwrap_or(0))
+        });
+        Arc::new(
+            KaniWordCover::new_scored(scored_spans, str_length)
+                .with_common_kana_verbs(kani_common_kana_verb_spans(segment_lists))
+                .with_n_suffix_starts(kani_n_suffix_starts(segment_lists)),
+        )
+    });
+    segment_lists
+        .iter()
+        .map(|sl| {
+            let mut lite_list = KaniLiteSegmentList::from_segment_list(sl);
+            lite_list.word_cover = word_cover.clone();
+            lite_list.kani_match_ichiran = ctx.kani_match_ichiran;
+            Arc::new(lite_list)
+        })
+        .collect()
+}
+
 pub fn find_best_path(
     ctx: &KaniranContext,
     segment_lists: &mut [SegmentList],
@@ -737,29 +784,9 @@ pub fn find_best_path(
 
     // Build lite sidecars; the per-list top-arrays live in a parallel
     // Vec to keep mutation simple in the inner loop.
-    // Not in ichiran: tells the segfilters and synergies which words the
-    // chunk has, and carries the match_ichiran setting to them and the
-    // penalties.
-    let word_cover = (!ctx.kani_match_ichiran).then(|| {
-        let scored_spans = segment_lists.iter().map(|sl| {
-            let top_score = sl.segments.iter().filter_map(|segment| segment.score).max();
-            (sl.start, sl.end, top_score.unwrap_or(0))
-        });
-        Arc::new(
-            KaniWordCover::new_scored(scored_spans, str_length)
-                .with_common_kana_verbs(kani_common_kana_verb_spans(segment_lists))
-                .with_n_suffix_starts(kani_n_suffix_starts(segment_lists)),
-        )
-    });
-    let lite_lists: Vec<Arc<KaniLiteSegmentList>> = segment_lists
-        .iter()
-        .map(|sl| {
-            let mut lite_list = KaniLiteSegmentList::from_segment_list(sl);
-            lite_list.word_cover = word_cover.clone();
-            lite_list.kani_match_ichiran = ctx.kani_match_ichiran;
-            Arc::new(lite_list)
-        })
-        .collect();
+    let lite_lists = kani_lite_segment_lists(ctx, segment_lists, str_length);
+    // The check reads the right-hand list only: once per list, not per pair.
+    let segfilters_may_fire: Vec<bool> = lite_lists.iter().map(|list| seg_right_may_fire(list)).collect();
     let mut per_list_tops: Vec<KaniLiteTopArray> = (0..lite_lists.len())
         .map(|_| KaniLiteTopArray::new(limit))
         .collect();
@@ -855,7 +882,7 @@ pub fn find_best_path(
                         .expect("payload-head segment-list is scored");
                 let score_tail = tai.score - score3;
 
-                let splits = get_seg_splits(&seg_left_sl, &seg2);
+                let splits = kani_seg_splits(&seg_left_sl, &seg2, segfilters_may_fire[j]);
                 for split in splits {
                     let (split_right, split_synergy, split_left) = match split {
                         KaniSegSplitEnum::Plain { right, left } => (right, None, left),

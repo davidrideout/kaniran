@@ -45,6 +45,13 @@ fn same_words_without_a_digit_before_are_kept() {
 }
 
 #[test]
+fn words_with_no_digit_in_the_two_characters_before_are_kept() {
+    // one character before; a digit three characters before
+    assert!(fits("彼は年とともに賢くなった", "は"));
+    assert!(fits("大学卒業後の1982年に電通映画社に入社", "電通"));
+}
+
+#[test]
 fn words_right_whole_after_a_number_are_kept() {
     assert!(fits("4年ぶりの来日", "年ぶり"));
     assert!(fits("K-1時代から", "時代"));

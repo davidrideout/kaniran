@@ -711,7 +711,7 @@ fn segfilter_trigger_seqs() -> &'static [i32] {
 /// return the identity split without running the loop. Conservative: the
 /// conj-type arm over-approximates sukiyoki (which also wants a 好き
 /// suffix), and the text arm covers roku (く) and sae (え) by first char.
-fn seg_right_may_fire(seg_right: &KaniLiteSegmentList) -> bool {
+pub(crate) fn seg_right_may_fire(seg_right: &KaniLiteSegmentList) -> bool {
     let triggers = segfilter_trigger_seqs();
     seg_right.segments.iter().any(|segment| {
         segment
@@ -750,6 +750,14 @@ pub fn apply_segfilters(
     if !seg_right_may_fire(seg_right) {
         return SmallVec::from_buf([(seg_left.cloned(), Arc::clone(seg_right))]);
     }
+    kani_run_segfilters(seg_left, seg_right)
+}
+
+/// Every filter of [`SEGFILTER_LIST`] in order.
+pub(crate) fn kani_run_segfilters(
+    seg_left: Option<&Arc<KaniLiteSegmentList>>,
+    seg_right: &Arc<KaniLiteSegmentList>,
+) -> SegfilterSplits {
     // dict-grammar.lisp:1171 (`with splits = (list (list seg-left seg-right))`)
     let mut splits: SegfilterSplits =
         SmallVec::from_buf([(seg_left.cloned(), Arc::clone(seg_right))]);
