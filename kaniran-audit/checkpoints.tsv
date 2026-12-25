@@ -1,0 +1,4 @@
+version	commit	made_on	differ_252k	differ_1_5m	labelled_sentences	mixed_1000	tatoeba_dev	tatoeba_test	games_anime_dev	games_anime_test	hand_annotated
+ichiran	ichiran	2026-12-23	0	0	101200	385	459	403	7272	6859	10546
+0.5.0	b6cdd734	2026-12-23	59743	357539	101200	330	345	306	6228	5806	8938
+-	4818bb36	2026-12-24	88239	529038	101200	176	229	266	5352	4929	5918
